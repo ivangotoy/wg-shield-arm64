@@ -233,7 +233,7 @@ print(v)')" || { log "$UPDATE_JSON_PATH on main: unreadable"; return 1; }
         r="$(printf '%s' "$page" | python3 -I -c 'import json,re,sys
 l=json.load(sys.stdin)
 if not isinstance(l,list): sys.exit("not a list")
-v=[int(x) for r in l if isinstance(r,dict) and r.get("draft") is False for x in re.findall(r"(?m)^versionCode ([0-9]+)$", r.get("body") or "")]
+v=[int(x) for r in l if isinstance(r,dict) and r.get("draft") is False for x in re.findall(r"(?m)^versionCode ([0-9]+)\r?$", r.get("body") or "")]
 print(len(l), max(v, default=0))')" || { log "release list page $p: unreadable"; return 1; }
         [ "${r#* }" -le "$m" ] || m="${r#* }"
         if [ "${r% *}" = 0 ]; then printf '%s\n' "$m"; return 0; fi

@@ -133,14 +133,17 @@ case "$m $p" in
         case "$CI_FAKE_MODE" in post_lost*) exit 52 ;; esac
         echo '{"id": 7}' ;;
     "GET $A/releases?draft=false&"*)
-        # the published releases (vc_* scenarios), one page: with CI_FAKE_PUBVC a
-        # published release whose body names that versionCode, a draft with a
-        # higher one and a published release without the line; the next page empty
+        # the published releases (vc_* scenarios). With CI_FAKE_PUBVC: page 1 a
+        # published release naming versionCode 4, a draft naming a higher one and
+        # a published release without the line; page 2 a published release naming
+        # CI_FAKE_PUBVC, its body with CRLF line ends; page 3 empty
         [ "$CI_FAKE_MODE" = pub_fail ] && exit 22
-        case "$p" in *"&page=1") ;; *) echo '[]'; exit 0 ;; esac
-        if [ -n "${CI_FAKE_PUBVC:-}" ]; then
-            printf '[{"id": 20, "draft": false, "body": "Built by module-release #2.\\nversionCode %s\\nsha256 0"}, {"id": 21, "draft": true, "body": "versionCode 999"}, {"id": 22, "draft": false, "body": "no number here"}]\n' "$CI_FAKE_PUBVC"
-        else echo '[]'; fi ;;
+        [ -n "${CI_FAKE_PUBVC:-}" ] || { echo '[]'; exit 0; }
+        case "$p" in
+            *"&page=1") printf '%s\n' '[{"id": 20, "draft": false, "body": "Built by module-release #1.\nversionCode 4\nsha256 0"}, {"id": 21, "draft": true, "body": "versionCode 999"}, {"id": 22, "draft": false, "body": "no number here"}]' ;;
+            *"&page=2") printf '[{"id": 23, "draft": false, "body": "Built by module-release #2.\\r\\nversionCode %s\\r\\nsha256 0"}]\n' "$CI_FAKE_PUBVC" ;;
+            *) echo '[]' ;;
+        esac ;;
     "GET $A/releases?"*)
         # the draft list (drafts=true&q=TAG): Forgejo matches q as a substring;
         # the release itself, a draft whose tag only contains it, a release
@@ -544,7 +547,7 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
     uj=$(git --git-dir="$R/forge.git" show main:update.json 2>/dev/null | python3 -I -c 'import json, sys
 try: print(json.load(sys.stdin).get("versionCode"))
 except Exception: print("-")')
-    echo "$mode: rc=$rc posts=$(cat "$R/fake/calls" 2>/dev/null | grep -c '^POST /api/v1/repos/o/r/releases$') update_json_vc=$uj"
+    echo "$mode: rc=$rc posts=$(cat "$R/fake/calls" 2>/dev/null | grep -c '^POST /api/v1/repos/o/r/releases$') update_json_vc=$uj zip_vc=$(unzip -p "$R/fake/asset" module.prop 2>/dev/null | sed -n 's/^versionCode=//p')"
 done
 
 if [ -n "$TREE" ]; then
