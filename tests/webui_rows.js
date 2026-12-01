@@ -152,6 +152,12 @@ process.on('exit', () => { if (!asyncDone) { console.log('  FAIL the openExt che
   let exThrew = false;
   try { await vm.runInContext('checkExit', ctx)(); } catch (e) { exThrew = true; }
   check('checkExit: no answer ends "Asking..." with a message, no rejection', !exThrew && /no answer/i.test((els['exit-sub'] || {}).textContent || '') && !/Asking/.test(els['exit-sub'].textContent));
+  // Settings: Google Pay around the tunnel is on by default - a status without
+  // the gpay key (none written yet) shows it on, only gpay=0 shows it off
+  const sEls = {};
+  ctx.document = { getElementById: id => sEls[id] || (sEls[id] = { classList: { contains: () => false, toggle: () => {} }, checked: null, value: '', textContent: '', className: '' }), querySelectorAll: () => [], activeElement: null };
+  const gp = s => { vm.runInContext('renderSettings', ctx)(s); return sEls['cb-gp'].checked; };
+  check('settings: Google Pay box on without a gpay key, on with gpay=1, off with gpay=0', [gp({}), gp({ gpay: '1' }), gp({ gpay: '0' })].join() === 'true,true,false');
   // speed test: the page waits for `ctl test` as long as its box can take -
   // per tunnel of the box (every type, as speed.sh test_in_box counts them)
   const ctl0 = ctx.ctl, tc = [];

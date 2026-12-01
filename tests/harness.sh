@@ -1825,7 +1825,7 @@ EOF
     ctl import wg-GP-1.conf >/dev/null
     date +%s > "$STATE/fake_hs"
     ctl up wg-GP-1 >/dev/null
-    check "up: off by default - no rule, no lookup, Play services through the tunnel" "up 0 0 0 wgs0" "$(st state) $(st gpay) $(r15) $(calls 4) $(gms 192.0.2.10)"
+    check "up: on by default - one rule for Play services' uid to the address ping resolved" "up 1 1 1" "$(st state) $(st gpay) $(r15) $(ip rule | grep -c '^5015:.* to 192.0.2.10 .*uidrange 10123-10123 lookup 1028')"
     ctl set gpay 1 >/dev/null
     check "set gpay 1: one rule for Play services' uid to the address ping resolved" "up 1 1 1" "$(st state) $(st gpay) $(r15) $(ip rule | grep -c '^5015:.* to 192.0.2.10 .*uidrange 10123-10123 lookup 1028')"
     check "Play services to the payment server: the Wi-Fi; another app to it: the tunnel" "wlan0 wgs0" "$(gms 192.0.2.10) $(app 192.0.2.10)"
@@ -1857,10 +1857,10 @@ EOF
     ctl status >/dev/null
     check "setting off: no lookup on later ticks" "6 0" "$(calls 4) $(r15)"
     check "set gpay 1: the rule again" "1 1 1 wlan0" "$(ctl set gpay 1 | kv ok) $(st gpay) $(r15) $(gms 192.0.2.11)"
-    # settings written by an older version: no GPAY line = off
+    # settings written by an older version: no GPAY line = on
     grep -v '^GPAY=' "$WGS_DATA/settings.conf" > "$RUN/settings.old"; cp "$RUN/settings.old" "$WGS_DATA/settings.conf"
     ctl status >/dev/null
-    check "settings without the key: off" "0 0" "$(st gpay) $(r15)"
+    check "settings without the key: on" "1 1" "$(st gpay) $(r15)"
     ctl set gpay 1 >/dev/null
     # the default network changes to mobile data: the rules follow it
     ip link add rmnet7 type veth peer name rmnet7p && ip link set rmnet7p up && ip link set rmnet7 up
