@@ -28,6 +28,7 @@ Google Pay with the tunnel on (opt-in), bounded host-name lookups, speed test fi
 ### Fork fixes after 2.10
 
 * **Google Pay around the tunnel stays on by default in this fork** - upstream 2.10 turns it off by default; the fork's releases have had it on since 2.9.4-ci8, so an update keeps Google Pay working as before. Turn it off in Settings (*Google Pay around the tunnel*) or with `ctl.sh set gpay 0`; a `settings.conf` without a `GPAY=` line, and a status without the `gpay=` key in the WebUI, count as on
+* **Release pipeline: a release never goes out with a versionCode the updater would not offer** - the versionCode came only from main's `module.prop` plus the offset; a merge or a hand edit that lowered it (upstream 2.10's `module.prop` says 20, the fork's last release 26) would have published an update no installed module is offered, and a release whose `update.json` commit was refused left the next one with the same number. The release now reads the last released versionCode first (main's `update.json` and the published releases) and goes one above it when needed; an `update.json` or release list it cannot read stops the run before anything is published
 
 ---
 

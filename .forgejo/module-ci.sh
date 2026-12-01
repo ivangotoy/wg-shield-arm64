@@ -18,7 +18,9 @@
 #   UPSTREAM_URL, UPSTREAM_BRANCH   upstream merged into main ("" = none)
 #   ZIP_PREFIX                      release zip name prefix
 #   VERSION_CODE_FLOOR              lowest versionCode allowed to release
-#   VERSION_CODE_OFFSET             added to the built versionCode (default 0)
+#   VERSION_CODE_OFFSET             added to the built versionCode (default 0); a result at or
+#                                   below the last released one (main's update.json, the
+#                                   published releases) becomes that one + 1
 #   UPDATE_JSON_PATH                update.json path in main (default .forgejo/update.json)
 #   SYNC_ROOT_PROP                  fork-owned module.prop in main kept at the released version
 #                                   (an upstream merge that conflicts only in its version= /
@@ -211,6 +213,33 @@ git_auth() {
      export GIT_CONFIG_COUNT=$((n + 1)) "GIT_CONFIG_KEY_$n=http.extraHeader" "GIT_CONFIG_VALUE_$n=$(auth)"
      git "$@")
 }
+# last_vc - the highest versionCode released so far: main's UPDATE_JSON_PATH (none = 0, an
+# object without versionCode = 0, anything else that is not a whole number fails) and the
+# "versionCode N" line this script writes into every release body (published releases, all
+# pages; a list that cannot be read fails). Runs in the release clone.
+last_vc() {
+    local m=0 p page r
+    if git cat-file -e "HEAD:$UPDATE_JSON_PATH" 2>/dev/null; then
+        m="$(git show "HEAD:$UPDATE_JSON_PATH" | python3 -I -c 'import json,sys
+try: d=json.load(sys.stdin)
+except Exception: sys.exit("not JSON")
+if not isinstance(d,dict): sys.exit("not a JSON object")
+v=d.get("versionCode",0)
+if type(v) is not int or v<0: sys.exit("versionCode %r is not a whole number" % (v,))
+print(v)')" || { log "$UPDATE_JSON_PATH on main: unreadable"; return 1; }
+    fi
+    for p in $(seq 1 100); do
+        page="$(api GET "/releases?draft=false&limit=50&page=$p")" || { log "release list page $p: no answer"; return 1; }
+        r="$(printf '%s' "$page" | python3 -I -c 'import json,re,sys
+l=json.load(sys.stdin)
+if not isinstance(l,list): sys.exit("not a list")
+v=[int(x) for r in l if isinstance(r,dict) and r.get("draft") is False for x in re.findall(r"(?m)^versionCode ([0-9]+)$", r.get("body") or "")]
+print(len(l), max(v, default=0))')" || { log "release list page $p: unreadable"; return 1; }
+        [ "${r#* }" -le "$m" ] || m="${r#* }"
+        if [ "${r% *}" = 0 ]; then printf '%s\n' "$m"; return 0; fi
+    done
+    log "release list: more than 100 pages"; return 1
+}
 
 REL="$(pwd)/rel"
 rm -rf "$REL"; mkdir -p "$REL"
@@ -270,6 +299,14 @@ case "$BUILT_VC" in ''|*[!0-9]*) die "built versionCode '$BUILT_VC' is not a num
 VERSION="$(printf '%s' "${UP_VERSION:-$BUILT_VERSION}" | sed -E 's/-(fork|ci)[0-9]+$//')-ci$RUN_NUMBER"
 VC=$((BUILT_VC + VERSION_CODE_OFFSET))
 [ "$VC" -ge "$VERSION_CODE_FLOOR" ] || die "versionCode $VC is below the floor $VERSION_CODE_FLOOR"
+# the updater offers only a versionCode above the installed one: never at or below what
+# main's UPDATE_JSON_PATH names or a published release carries (a merge or a hand edit that
+# lowered main's module.prop would publish an update nobody is offered)
+LAST_VC="$(last_vc)" || die "the last released versionCode cannot be read: nothing published"
+if [ "$VC" -le "$LAST_VC" ]; then
+    log "versionCode $VC is not above the last released $LAST_VC: $((LAST_VC + 1)) instead"
+    VC=$((LAST_VC + 1))
+fi
 TAG="$(printf '%s' "$VERSION" | sed -E 's/[^A-Za-z0-9._-]+/-/g; s/-+/-/g; s/^-//; s/-$//')"
 case "$TAG" in v*) ;; *) TAG="v$TAG" ;; esac
 ZIP_NAME="$ZIP_PREFIX-$TAG.zip"

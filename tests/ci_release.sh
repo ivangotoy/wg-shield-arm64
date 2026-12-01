@@ -69,6 +69,7 @@
 #   up_moved_base main had merged upstream already (no merge built), upstream
 #                 then merges an older commit of main: two merge bases, the
 #                 release stops before any forge call
+#   vc_*          the versionCode against the last released one (see there)
 #   build         (with TREE, a module source tree) the build step's own
 #                 part (build-user) with TREE's module-ci.conf: what the
 #                 module zip holds at its top level
@@ -131,6 +132,15 @@ case "$m $p" in
         echo True > "$F/draft"
         case "$CI_FAKE_MODE" in post_lost*) exit 52 ;; esac
         echo '{"id": 7}' ;;
+    "GET $A/releases?draft=false&"*)
+        # the published releases (vc_* scenarios), one page: with CI_FAKE_PUBVC a
+        # published release whose body names that versionCode, a draft with a
+        # higher one and a published release without the line; the next page empty
+        [ "$CI_FAKE_MODE" = pub_fail ] && exit 22
+        case "$p" in *"&page=1") ;; *) echo '[]'; exit 0 ;; esac
+        if [ -n "${CI_FAKE_PUBVC:-}" ]; then
+            printf '[{"id": 20, "draft": false, "body": "Built by module-release #2.\\nversionCode %s\\nsha256 0"}, {"id": 21, "draft": true, "body": "versionCode 999"}, {"id": 22, "draft": false, "body": "no number here"}]\n' "$CI_FAKE_PUBVC"
+        else echo '[]'; fi ;;
     "GET $A/releases?"*)
         # the draft list (drafts=true&q=TAG): Forgejo matches q as a substring;
         # the release itself, a draft whose tag only contains it, a release
@@ -333,7 +343,7 @@ rs_repos() {  # rs_repos DIR KIND (ok | other | prop)
     gu "$1/up" add -A; gu "$1/up" commit -q -m 'upstream 1.0'
     git clone -q "$1/up" "$1/repo"
     mkdir -p "$1/repo/.forgejo"; cp "$S" "$1/repo/.forgejo/module-ci.sh"
-    printf '%s\n' "UPSTREAM_URL=$1/up" UPSTREAM_BRANCH=main ZIP_PREFIX=demo VERSION_CODE_FLOOR=1 UPDATE_JSON_PATH=update.json \
+    printf '%s\n' "UPSTREAM_URL=$1/up" UPSTREAM_BRANCH=main ZIP_PREFIX=demo VERSION_CODE_FLOOR=1 VERSION_CODE_OFFSET=1 UPDATE_JSON_PATH=update.json \
         SYNC_ROOT_PROP=module.prop 'build() { pack_paths module.prop a; }' > "$1/repo/.forgejo/module-ci.conf"
     sed -i "s|^version=.*|version=1.0-ci2|; s|^versionCode=.*|versionCode=5|; s|^updateJson=.*|updateJson=$FORGE/o/r/raw/branch/main/update.json|" "$1/repo/module.prop"
     printf '{"version": "1.0-ci2", "versionCode": 5}\n' > "$1/repo/update.json"
@@ -488,6 +498,54 @@ gu "$R/up" fetch -q "$R/repo" "$F1"; gu "$R/up" merge -q --no-ff --no-edit -s ou
 rs_release "$R"; rrc=$?
 git -C "$R/repo" fetch -q "$R/up" main
 echo "up_moved_base: build_rc=$brc merged=$([ "$(sed -n 1p "$R/repo/.ci-out/src")" = "$RS_BASE" ] && echo no || echo yes) bases=$(git -C "$R/repo" merge-base --all FETCH_HEAD "$RS_BASE" | grep -c .) release_rc=$rrc calls=$(cat "$R/fake/calls" 2>/dev/null | grep -c .) refused=$(grep -c 'several merge bases' "$R/release.log")"
+
+# vc_*: the release's versionCode against what was released before. Main's
+# module.prop says versionCode=5 (vc_lowered: 3, lowered by a merge or by
+# hand), VERSION_CODE_OFFSET=1. Main's update.json and the published releases
+# (fake list) as each scenario says. Prints the run's exit code, the release
+# POSTs and the versionCode in main's update.json afterwards.
+#   vc_ok         update.json 5, nothing published above: 6, as always
+#   vc_lowered    module.prop 3, update.json 5: 6, not 4
+#   vc_published  update.json 5, a published release names 6 (its update.json
+#                 commit was refused): 7, not 6 again; a draft naming 999 and a
+#                 body without the line do not count
+#   vc_nojson     no update.json on main: 6
+#   vc_nokey      update.json {} (none written yet): 6
+#   vc_badjson    update.json is not JSON: stopped, nothing posted
+#   vc_badvc      update.json names "7" as a string: stopped, nothing posted
+#   vc_listfail   the release list cannot be read: stopped, nothing posted
+for mode in vc_ok vc_lowered vc_published vc_nojson vc_nokey vc_badjson vc_badvc vc_listfail; do
+    R="$D/$mode"; mkdir -p "$R/seed/.forgejo" "$R/work/.ci-out" "$R/fake"
+    printf '%s\n' ZIP_PREFIX=demo VERSION_CODE_FLOOR=1 VERSION_CODE_OFFSET=1 UPDATE_JSON_PATH=update.json SYNC_ROOT_PROP=module.prop 'build() { :; }' > "$R/seed/.forgejo/module-ci.conf"
+    vc=5; [ "$mode" = vc_lowered ] && vc=3
+    printf '%s\n' id=demo name=Demo version=1.0-ci4 "versionCode=$vc" "updateJson=$FORGE/o/r/raw/branch/main/update.json" > "$R/seed/module.prop"
+    case "$mode" in
+        vc_nojson) : ;;
+        vc_nokey) printf '{}\n' > "$R/seed/update.json" ;;
+        vc_badjson) printf 'version 1.0-ci4\n' > "$R/seed/update.json" ;;
+        vc_badvc) printf '{"version": "1.0-ci4", "versionCode": "7"}\n' > "$R/seed/update.json" ;;
+        *) printf '{"version": "1.0-ci4", "versionCode": 5}\n' > "$R/seed/update.json" ;;
+    esac
+    git -C "$R/seed" init -q -b main; git -C "$R/seed" add -A; gu "$R/seed" commit -q -m seed
+    git init -q --bare -b main "$R/forge.git"; git -C "$R/seed" push -q "$R/forge.git" main
+    VB=$(git -C "$R/seed" rev-parse HEAD)
+    printf '[url "%s"]\n\tinsteadOf = %s/o/r.git\n' "$R/forge.git" "$FORGE" > "$R/gitconfig"
+    printf '%s\n\n' "$VB" > "$R/work/.ci-out/src"; : > "$R/work/.ci-out/desc"
+    python3 -I -c 'import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
+    z.write(sys.argv[2], "module.prop")' "$R/work/.ci-out/module.zip" "$R/seed/module.prop"
+    pv=""; [ "$mode" = vc_published ] && pv=6
+    fm=ok; [ "$mode" = vc_listfail ] && fm=pub_fail
+    ( cd "$R" && env PATH="$D/bin:$PATH" HOME="$D/home" TMPDIR="$D/tmp" GIT_CONFIG_GLOBAL="$R/gitconfig" GIT_CONFIG_NOSYSTEM=1 \
+        CI_FAKE="$R/fake" CI_FAKE_MODE="$fm" CI_FAKE_SHA="$VB" CI_FAKE_BARE="$R/forge.git" CI_FAKE_PUBVC="$pv" \
+        RELEASE_TOKEN="$(printf 'tok-%s' example)" SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$VB" RUN_NUMBER=5 \
+        bash "$S" release "$R/work" > "$R/log" 2>&1 )
+    rc=$?
+    uj=$(git --git-dir="$R/forge.git" show main:update.json 2>/dev/null | python3 -I -c 'import json, sys
+try: print(json.load(sys.stdin).get("versionCode"))
+except Exception: print("-")')
+    echo "$mode: rc=$rc posts=$(cat "$R/fake/calls" 2>/dev/null | grep -c '^POST /api/v1/repos/o/r/releases$') update_json_vc=$uj"
+done
 
 if [ -n "$TREE" ]; then
     W="$D/build"; mkdir -p "$W"
