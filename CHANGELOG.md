@@ -27,7 +27,7 @@ Google Pay with the tunnel on (opt-in), bounded host-name lookups, speed test fi
 
 ### Fork fixes after 2.10
 
-* **Google Pay around the tunnel stays on by default in this fork** - upstream 2.10 turns it off by default; the fork's releases have had it on since 2.9.4-ci7, so an update keeps Google Pay working as before. Turn it off in Settings (*Google Pay around the tunnel*) or with `ctl.sh set gpay 0`; a `settings.conf` without a `GPAY=` line, and a status without the `gpay=` key in the WebUI, count as on
+* **Google Pay around the tunnel stays on by default in this fork** - upstream 2.10 turns it off by default; the fork's releases have had it on since 2.9.4-ci8, so an update keeps Google Pay working as before. Turn it off in Settings (*Google Pay around the tunnel*) or with `ctl.sh set gpay 0`; a `settings.conf` without a `GPAY=` line, and a status without the `gpay=` key in the WebUI, count as on
 
 ---
 
