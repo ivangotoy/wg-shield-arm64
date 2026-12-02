@@ -2445,6 +2445,29 @@ if want boot_leftovers; then
     rm -f "$WGS_DATA/tunnels/wg-BL.conf.tmp.7.conf"
 fi
 
+if want clear_keys; then
+    echo "clear_keys: Delete and Clear all remove the copies of a private key that a stopped command left"
+    reset_state
+    conf "$WGS_DL/wg-CK-1.conf" 203.0.113.103:51820
+    conf "$WGS_DL/wg-CK-2.conf" 203.0.113.104:51820
+    ctl import wg-CK-1.conf >/dev/null; ctl import wg-CK-2.conf >/dev/null
+    # a tunnel whose name looks like a temp file is a tunnel
+    cp "$WGS_DATA/tunnels/wg-CK-2.conf" "$WGS_DATA/tunnels/wg-CK.conf.tmp.7.conf"
+    # what import, backup, restore and a tunnel load leave when stopped midway
+    ck_plant() {
+        cp "$WGS_DATA/tunnels/wg-CK-2.conf" "$STATE/setconf.99901"
+        for d in import.99902 bk.99903 bkv.99904 restore.99905; do mkdir -p "$STATE/$d"; cp "$WGS_DATA/tunnels/wg-CK-2.conf" "$STATE/$d/wg-CK-2.conf"; done
+        cp "$WGS_DATA/tunnels/wg-CK-2.conf" "$WGS_DATA/tunnels/wg-CK-2.conf.tmp.99906"
+    }
+    ck_left() { find "$STATE" "$WGS_DATA/tunnels" -mindepth 1 -maxdepth 1 \( -name 'setconf.*' -o -name 'import.*' -o -name 'bk.*' -o -name 'bkv.*' -o -name 'restore.*' -o -name '*.conf.tmp.*' \) | sed "s#^$WGS_DATA/##" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//'; }
+    ck_plant
+    ctl remove wg-CK-1 >/dev/null
+    check "Delete: the key copies removed, the other tunnels kept" "tunnels/wg-CK.conf.tmp.7.conf yes" "$(ck_left) $([ -f "$WGS_DATA/tunnels/wg-CK-2.conf" ] && echo yes || echo no)"
+    ck_plant
+    ctl removeall >/dev/null
+    check "Clear all: no key copy left" "" "$(ck_left)"
+fi
+
 if want migrate_fail; then
     echo "migrate_fail: the r3 -> r4 move of the settings keeps them when the rename fails"
     # mv that cannot rename the old settings file; every other mv works

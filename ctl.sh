@@ -68,6 +68,16 @@ set_locked() {
     settings_save || fail "cannot write $CONF"
 }
 tick_locked() { wgs_tick; lock_release; }
+# drop_key_copies - with the lock held: the copies of a private key that an
+# import, backup, restore or tunnel load stopped midway left (all written
+# under this lock, so none is in use); a tunnel whose name holds
+# ".conf.tmp." ends in .conf and stays
+drop_key_copies() {
+    rm -rf "$STATE"/import.* "$STATE"/setconf.* "$STATE"/bk.* "$STATE"/bkv.* "$STATE"/restore.*
+    for f in "$TUNDIR"/*.conf.tmp.*; do
+        case "$f" in *.conf) ;; *) rm -f "$f" ;; esac
+    done
+}
 
 [ "$(id -u)" = 0 ] || fail "run as root: su -c '/system/bin/sh $MODDIR/ctl.sh $*'"
 mkdir -p "$STATE" "$TUNDIR"; chmod 700 "$DATA" "$TUNDIR" 2>/dev/null
@@ -272,6 +282,7 @@ case "$cmd" in
         [ "$S_LAST" = "$1" ] && S_LAST=""
         settings_save || fail "cannot write $CONF"
         rm -f "$(tun_file "$1")"
+        drop_key_copies
         fav_has "$1" && fav_del "$1"
         wlog INFO "ctl: tunnel $1 removed"
         tick_locked; echo "removed=$1"; print_status
@@ -285,6 +296,7 @@ case "$cmd" in
         rm -f "$STATE/pause_until" "$STATE/heal"
         for f in "$TUNDIR"/*.conf; do [ -f "$f" ] && rm -f "$f"; done
         rm -f "$FAVS"
+        drop_key_copies
         ra_left=0
         for f in "$TUNDIR"/*.conf; do [ -f "$f" ] && ra_left=$((ra_left + 1)); done
         [ "$ra_left" = 0 ] || fail "$ra_left tunnel(s) could not be deleted"
