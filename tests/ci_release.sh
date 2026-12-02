@@ -190,7 +190,7 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
     head0=$(git --git-dir="$BARE" rev-parse main)
     ( cd "$R" && env PATH="$D/bin:$PATH" HOME="$D/home" TMPDIR="$D/tmp" GIT_CONFIG_GLOBAL="$D/gitconfig" GIT_CONFIG_NOSYSTEM=1 \
         CI_FAKE="$R/fake" CI_FAKE_MODE="$mode" CI_FAKE_SHA="$BASE" CI_FAKE_BARE="$BARE" \
-        RELEASE_TOKEN=tok-example SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$BASE" RUN_NUMBER=3 \
+        RELEASE_TOKEN="$(printf 'tok-%s' example)" SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$BASE" RUN_NUMBER=3 \
         bash "$S" release "$R/work" > "$R/log" 2>&1 )
     rc=$?
     del=$(grep -c '^DELETE ' "$R/fake/calls" 2>/dev/null)
@@ -244,7 +244,7 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
     z.write(sys.argv[2], "module.prop")' "$U/work/.ci-out/module.zip" "$U/fork/module.prop"
 ( cd "$U" && env PATH="$D/bin:$PATH" HOME="$D/home" TMPDIR="$D/tmp" GIT_CONFIG_GLOBAL="$U/gitconfig" GIT_CONFIG_NOSYSTEM=1 \
     CI_FAKE="$U/fake" CI_FAKE_MODE=ok CI_FAKE_SHA="$UB" CI_FAKE_BARE="$U/forge.git" \
-    RELEASE_TOKEN=tok-example SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$UB" RUN_NUMBER=3 \
+    RELEASE_TOKEN="$(printf 'tok-%s' example)" SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$UB" RUN_NUMBER=3 \
     bash "$S" release "$U/work" > "$U/log" 2>&1 )
 rc=$?
 uj=$(git --git-dir="$U/forge.git" show main:update.json | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d.get("version"), d.get("versionCode"))')
@@ -271,7 +271,7 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
 printf '[url "%s"]\n\tinsteadOf = %s/o/r.git\n' "$M/forge.git" "$FORGE" > "$M/gitconfig"
 ( cd "$M" && env PATH="$D/bin:$PATH" HOME="$D/home" TMPDIR="$D/tmp" GIT_CONFIG_GLOBAL="$M/gitconfig" GIT_CONFIG_NOSYSTEM=1 \
     CI_FAKE="$M/fake" CI_FAKE_MODE=ok CI_FAKE_SHA="$MS" CI_FAKE_BARE="$M/forge.git" \
-    RELEASE_TOKEN=tok-example SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$UB" RUN_NUMBER=3 \
+    RELEASE_TOKEN="$(printf 'tok-%s' example)" SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$UB" RUN_NUMBER=3 \
     bash "$S" release "$M/work" > "$M/log" 2>&1 )
 rc=$?
 uj=$(git --git-dir="$M/forge.git" show main:update.json | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d.get("version"), d.get("versionCode"))')
@@ -368,7 +368,7 @@ rs_build() {  # rs_build DIR - the build step, as root (stubs as above)
 rs_release() {  # rs_release DIR - the release step on the build's results
     ( cd "$1" && env PATH="$D/bin:$PATH" HOME="$D/home" TMPDIR="$D/tmp" GIT_CONFIG_GLOBAL="$1/gitconfig" GIT_CONFIG_NOSYSTEM=1 \
         CI_FAKE="$1/fake" CI_FAKE_MODE=ok CI_FAKE_SHA="$(sed -n 1p "$1/repo/.ci-out/src" 2>/dev/null)" CI_FAKE_BARE="$1/forge.git" \
-        RELEASE_TOKEN=tok-example SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$RS_BASE" RUN_NUMBER=3 \
+        RELEASE_TOKEN="$(printf 'tok-%s' example)" SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$RS_BASE" RUN_NUMBER=3 \
         bash "$S" release "$1/repo" > "$1/release.log" 2>&1 )
 }
 rs_prop() { git -C "$1/repo" show "HEAD:module.prop" 2>/dev/null | grep -E "^($2)=" | tr '\n' ' ' | sed 's/ $//'; }
@@ -474,7 +474,7 @@ printf '%s\n' 'build() { env > "$OUT/env.txt"; printf x > "$OUT/module.zip"; }' 
 printf 'id=demo\n' > "$B/repo/module.prop"
 git -C "$B/repo" init -q -b main; git -C "$B/repo" add -A; gu "$B/repo" commit -q -m seed
 ( cd "$B" && env PATH="$D/bin:$PATH" SETPRIV_LOG="$B/setpriv.log" HOME="$D/home" TMPDIR="$D/tmp" GIT_CONFIG_GLOBAL="$D/gitconfig" GIT_CONFIG_NOSYSTEM=1 \
-    RELEASE_TOKEN=tok-example CI_OTHER_EXAMPLE=other-example SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$(git -C "$B/repo" rev-parse HEAD)" \
+    RELEASE_TOKEN="$(printf 'tok-%s' example)" CI_OTHER_EXAMPLE=other-example SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$(git -C "$B/repo" rev-parse HEAD)" \
     bash "$S" build "$B/repo" > "$B/log" 2>&1 )
 rc=$?
 e="$B/repo/.ci-out/env.txt"
