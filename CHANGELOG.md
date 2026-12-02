@@ -32,7 +32,7 @@ Google Pay with the tunnel on (opt-in), bounded host-name lookups, speed test fi
 
 ### Fork fixes after 2.10-ci11
 
-* **Clear all and Delete remove every copy of a tunnel's private key** - an import, backup, restore or tunnel load that was stopped midway leaves a copy of the keys it was handling in `state/` (`import.<pid>`, `bk.<pid>`, `bkv.<pid>`, `restore.<pid>`, `setconf.<pid>`) or in `tunnels/` (`<name>.conf.tmp.<pid>`); only the next boot removed them, so *Clear all* ("with their keys") and *Delete* left them in place. Both now remove such copies; a tunnel whose name looks like a temp file is kept
+* **Clear all and Delete also remove the key copies a stopped command left** - an import, backup, restore or tunnel load that was stopped midway leaves a copy of the keys it was handling in `state/` (`import.<pid>`, `bk.<pid>`, `bkv.<pid>`, `restore.<pid>`, `setconf.<pid>`) or in `tunnels/` (`<name>.conf.tmp.<pid>`); only the next boot removed them, so *Clear all* ("with their keys") and *Delete* left them in place. Both now remove such copies; a tunnel whose name looks like a temp file is kept
 
 ---
 
