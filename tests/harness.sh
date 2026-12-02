@@ -3054,6 +3054,22 @@ PY
     check "workflow: checkout and build use the dispatched commit after main moved" ok "$(wf_dispatched > "$RUN/workflow.out" 2>&1 && echo ok || echo "failed: $(tr '\n' ' ' < "$RUN/workflow.out")")"
 fi
 
+if want workflow_concurrency; then
+    echo "workflow_concurrency: module-release.yml queues a second release run of the repository behind the running one (one concurrency group, nothing cancelled)"
+    # the forge enforces the queue; this reads the workflow as the forge does (YAML)
+    out=$(python3 -I - "$REPO/.forgejo/workflows/module-release.yml" <<'PY' 2>&1
+import sys, yaml
+w = yaml.safe_load(open(sys.argv[1]))
+c = w.get("concurrency") if isinstance(w, dict) else None
+g = c.get("group", "") if isinstance(c, dict) else ""
+print("group=%s repo=%s cancel=%s" % ("yes" if isinstance(g, str) and g else "no",
+    "yes" if isinstance(g, str) and "${{ github.repository }}" in g else "no",
+    repr(c.get("cancel-in-progress")) if isinstance(c, dict) else "none"))
+PY
+)
+    check "workflow: a concurrency group per repository, cancel-in-progress false" "group=yes repo=yes cancel=False" "$out"
+fi
+
 if want stale5001; then
     echo "stale5001: a host-name lookup killed midway (the speed test's process group) leaves no rule 5001 while a tunnel is up"
     reset_state

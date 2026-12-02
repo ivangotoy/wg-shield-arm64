@@ -6,6 +6,12 @@ name: module-release
 on:
   workflow_dispatch:
 
+# one release run at a time per repository: two runs would read the same last
+# versionCode and publish the same number; a second dispatch waits, none is cancelled
+concurrency:
+  group: module-release-${{ github.repository }}
+  cancel-in-progress: false
+
 jobs:
   release:
     runs-on: kernelsu-ci
