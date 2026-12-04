@@ -34,6 +34,10 @@ Google Pay with the tunnel on (opt-in), bounded host-name lookups, speed test fi
 
 * **Clear all and Delete also remove the key copies a stopped command left** - an import, backup, restore or tunnel load that was stopped midway leaves a copy of the keys it was handling in `state/` (`import.<pid>`, `bk.<pid>`, `bkv.<pid>`, `restore.<pid>`, `setconf.<pid>`) or in `tunnels/` (`<name>.conf.tmp.<pid>`); only the next boot removed them, so *Clear all* ("with their keys") and *Delete* left them in place. Both now remove such copies; a tunnel whose name looks like a temp file is kept
 
+### Fork fixes after 2.10-ci12
+
+* **A host-name server's lookup takes only a real IPv4 address** - the answer of the plain DNS lookup outside the tunnel was read for the first dotted number after `Name:`. An A reply that holds an AAAA record and a CNAME to a name of four number labels (`999.999.999.999`), which anyone on the network can send, was taken as the server's address: the tunnel was set up with the endpoint `999.999.999.999:<port>`. Such an answer now counts as no answer: the next resolver is asked, and the tunnel keeps waiting for a lookup (*Looking up ...*)
+
 ---
 
 ## 2.9.4

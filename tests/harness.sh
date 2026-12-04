@@ -1483,6 +1483,19 @@ EOF
         WGS_IP="$FAKES/ip-no$v" WGS_BB="$FAKES/bb" ctl up wg-HO-1 >/dev/null
         check "ip without $v in rules: looked up, $( [ "$v" = dport ] && echo 'uid only' || echo 'as before')" "up $( [ "$v" = dport ] && echo 'from all to 1.1.1.1 iif lo uidrange 0-0 lookup 1028' || echo 'from all to 1.1.1.1 iif lo lookup 1028')" "$(st state) $(sed -n 1p "$RL" | cut -d'|' -f2)"
     done
+    # an answer whose first dotted token after "Name:" is no address (busybox
+    # 1.35 prints an A reply that holds an AAAA record and a CNAME to a name of
+    # four number labels like this): no lookup result, the tunnel waits
+    ctl down >/dev/null
+    cat > "$FAKES/bb-mix" <<'EOF'
+#!/bin/sh
+case "$1" in timeout) shift 2; exec "$@" ;; esac
+printf 'Server:\t\t%s\nAddress:\t%s:53\n\nNon-authoritative answer:\nName:\t%s\nAddress: 2001:db8::14\n%s\tcanonical name = 999.999.999.999\n' "$3" "$3" "$2" "$2"
+EOF
+    chmod 755 "$FAKES/bb-mix"
+    date +%s > "$STATE/fake_hs"
+    WGS_BB="$FAKES/bb-mix" ctl up wg-HO-1 >/dev/null
+    check "an answer without an IPv4 address (999.999.999.999 after Name:): not taken as the server" "handshaking resolving endpoint=" "$(st state) $(st reason) endpoint=$(st endpoint)"
     ctl down >/dev/null
 fi
 
