@@ -618,7 +618,7 @@ resolve_host() {
             n { for (i = 1; i <= NF; i++) { f = $i; sub(/:53$/, "", f)
                 if (f ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) { print f; exit } } }')
         # a dotted token that is no address (a CNAME to 999.999.999.999 in an
-        # A reply) would make the tunnel's setconf fail: error, direct
+        # A reply) would become the endpoint of rule 5000 and setconf
         ipv4_ok "$a" && { echo "$a"; unset _rs _rn _rt _rr; return 0; }
     done
     unset _rs _rn _rt _rr
