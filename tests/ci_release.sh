@@ -77,6 +77,10 @@ set -u
 S=$(readlink -f "$1"); D=$2; TREE=${3:-}
 rm -rf "$D"; mkdir -p "$D/bin" "$D/home" "$D/tmp" "$D/seed"
 D=$(cd "$D" && pwd)
+# the runs below replace HOME: a python3 on PATH that needs the caller's HOME
+# (a version manager's shim) is replaced, in $D/bin, by the interpreter it runs
+PY=$(python3 -I -c 'import sys; print(sys.executable)' 2>/dev/null)
+[ -x "$PY" ] && printf '#!/bin/sh\nexec "%s" "$@"\n' "$PY" > "$D/bin/python3" && chmod 755 "$D/bin/python3"
 FORGE=https://forge.example.invalid
 BARE="$D/forge.git"
 

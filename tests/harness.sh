@@ -2892,7 +2892,11 @@ fi
 
 if want ci_release; then
     echo "ci_release: the release pipeline (.forgejo/module-ci.sh) against a fake forge - stub curl, local git, made-up token"
-    out=$(bash "$REPO/tests/ci_release.sh" "$REPO/.forgejo/module-ci.sh" "$RUN/ci" "$REPO" 2>&1)
+    # first on PATH: a python3 that runs only under the caller's HOME, like a
+    # version manager's shim - the cases that replace HOME must still work
+    py=$(command -v python3); pyw="$RUN/ci-python"; rm -rf "$pyw"; mkdir -p "$pyw"
+    [ -n "$py" ] && printf "#!/bin/sh\n[ \"\$HOME\" = \"%s\" ] || exit 126\nexec \"%s\" \"\$@\"\n" "${HOME-}" "$py" > "$pyw/python3" && chmod 755 "$pyw/python3"
+    out=$(PATH="$pyw:$PATH" bash "$REPO/tests/ci_release.sh" "$REPO/.forgejo/module-ci.sh" "$RUN/ci" "$REPO" 2>&1)
     check "upload fails while a draft: the draft deleted, main untouched" "upload_fail: rc=1 delete=1 token_in_argv=0 main_moved=no" "$(echo "$out" | grep '^upload_fail: ')"
     check "publish applied, its reply lost: the release not deleted" "patch_lost: rc=52 delete=0 token_in_argv=0 main_moved=no" "$(echo "$out" | grep '^patch_lost: ')"
     check "whole run: published, update.json and module.prop on main" "ok: rc=0 delete=0 token_in_argv=0 draft=False main_moved=yes|ok_update_json: 1.0-ci3 5 https://forge.example.invalid/o/r/releases/download/v1.0-ci3/demo-v1.0-ci3.zip|ok_module_prop: version=1.0-ci3 versionCode=5 updateJson=https://forge.example.invalid/o/r/raw/branch/main/update.json" "$(echo "$out" | grep '^ok' | tr '\n' '|' | sed 's/|$//')"
