@@ -44,6 +44,10 @@ Google Pay with the tunnel on (opt-in), bounded host-name lookups, speed test fi
 * **Log: Clear confirms even when the lines cannot be read again at once** - after a successful *Clear*, the page read the log again and only then said *Log cleared*. When that read got no answer, the page said nothing and kept showing the deleted lines until the next read 6 s later. Now the old lines go and *Log cleared* is shown at once; a read of the log that gets no answer keeps what is shown
 * **Help and README: what rule 5000 sends outside the tunnel** - the texts said it carries the tunnel's own encrypted packets and that everything else goes through the tunnel apart from the listed exceptions. The rule works by address (`to <server address>`, no port, no app), so any app's connection to the tunnel server's own address goes out through the network too. The rule rows in Help and the README, Help's *No per-app bypass* note, the README's networks line and its note on IPv6 endpoints now say so, and the README's line on the speed test's rule 4990, which works the same way
 
+### Fork fixes after 2.10-ci14
+
+* **Help: the list of what goes out on the network itself names rule 5000** - Help's *Every network* section listed Android's network check, the login page and Google Pay's server as what "always" goes out on the network itself. Rule 5000 sends every connection to the tunnel server's own address out that way too (the tunnel's packets and any app's); the list now names it
+
 ---
 
 ## 2.9.4

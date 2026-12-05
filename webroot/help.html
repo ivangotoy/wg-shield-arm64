@@ -172,6 +172,7 @@
     <li><strong>Android's network check</strong> (a request to <code>connectivitycheck.gstatic.com/generate_204</code> and similar). Through the tunnel it would always succeed, and Android would take a broken Wi-Fi for a working one.</li>
     <li><strong>The login page of a hotel or airport Wi-Fi</strong> (Android's captive portal login). It can only open on that Wi-Fi.</li>
     <li><strong>Google Pay's server</strong>, for Google Play services only, while <em>Google Pay around the tunnel</em> is on (see 7).</li>
+    <li><strong>The tunnel server's own address</strong>, while a tunnel whose server address is known is loaded (rule 5000): the tunnel's encrypted packets, and any app's connection to that address.</li>
   </ul>
   <p>Carrier service networks keep Android's routing - that is how IMS (VoLTE, Wi-Fi calling) and MMS keep working. Restricted networks (IMS and the like) are never touched; a network without internet (MMS only) is let go after one look at Android's network list. Dashboard → Tunnel → <strong>Other networks</strong> shows what goes where.</p>
   <h3>Watchdog</h3>
