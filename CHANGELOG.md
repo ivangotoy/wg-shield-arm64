@@ -47,6 +47,7 @@ Google Pay with the tunnel on (opt-in), bounded host-name lookups, speed test fi
 ### Fork fixes after 2.10-ci14
 
 * **Help: the list of what goes out on the network itself names rule 5000** - Help's *Every network* section listed Android's network check, the login page and Google Pay's server as what "always" goes out on the network itself. Rule 5000 sends every connection to the tunnel server's own address out that way too (the tunnel's packets and any app's); the list now names it
+* **Help: *Kill switch on error* names Google Pay around the tunnel** - the setting's text listed what still works while it blocks and said "everything else is blocked". Play services' connections to Google Pay's server (rule 5015) stay outside the tunnel then too while *Google Pay around the tunnel* is on, as Help's Google Pay section says; the *Kill switch on error* text now says so as well
 
 ---
 
