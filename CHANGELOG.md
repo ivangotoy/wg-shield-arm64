@@ -38,6 +38,10 @@ Google Pay with the tunnel on (opt-in), bounded host-name lookups, speed test fi
 
 * **A host-name server's lookup takes only a real IPv4 address** - the answer of the plain DNS lookup outside the tunnel was read for the first dotted number after `Name:`. An A reply that holds an AAAA record and a CNAME to a name of four number labels (`999.999.999.999`), which anyone on the network can send, was taken as the server's address and passed as is to the endpoint rule, the tunnel's Endpoint, the re-lookup and the speed test. Such an answer now counts as no answer: the next resolver is asked, and the tunnel keeps waiting for a lookup (*Looking up ...*)
 
+### Fork fixes after 2.10-ci13
+
+* **Only the system's login app stays outside the tunnel, not any app named like it** - the hotel / airport login page's exemption (rule 5014) took the uid of every installed package whose name contains `captiveportal`. An app installed under such a name had its traffic on Wi-Fi and on every other captured network sent outside the tunnel, also with the kill switch on. Now only system packages are taken (`pm list packages -U -s`)
+
 ---
 
 ## 2.9.4

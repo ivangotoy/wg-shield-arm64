@@ -233,7 +233,9 @@ exempt_uids() {
     # the package manager answers only once Android has started: until then
     # (early boot) NetworkStack alone, and ask again at the next tick
     if [ ! -f "$_f" ] && [ "$("$GETPROP" sys.boot_completed 2>/dev/null)" = 1 ]; then
-        _p=$("$PM" list packages -U 2>/dev/null)
+        # system packages only (-s): any app may put "captiveportal" in its
+        # name, and its uid would get rule 5014 around the tunnel
+        _p=$("$PM" list packages -U -s 2>/dev/null)
         if [ -n "$_p" ]; then
             _u=$(echo "$_p" | grep -i captiveportal | sed -n 's/.*uid:\([0-9][0-9]*\).*/\1/p' | sort -un | tr '\n' ' ')
             echo "$NETSTACK_UID $_u" > "$_f.tmp.$$" && mv -f "$_f.tmp.$$" "$_f"

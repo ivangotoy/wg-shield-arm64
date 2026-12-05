@@ -503,6 +503,32 @@ if want networks; then
     sed -i '/^101 /d' "$RUN/networks"
 fi
 
+if want exempt_system; then
+    echo "exempt_system: only a system package is taken for the login page's exemption (5014)"
+    reset_state
+    # pm with -s lists the system packages only; an app anyone can install
+    # may carry "captiveportal" in its name (made-up uid 10999)
+    cat > "$FAKES/pm-3p" <<'EOF'
+#!/bin/sh
+echo "package:com.android.captiveportallogin uid:10050"
+case " $* " in *" -s "*) ;; *) echo "package:com.example.captiveportal uid:10999" ;; esac
+EOF
+    chmod 755 "$FAKES/pm-3p"
+    conf "$WGS_DL/wg-EX-1.conf" 203.0.113.42:51820
+    ctl import wg-EX-1.conf >/dev/null
+    date +%s > "$STATE/fake_hs"
+    WGS_PM="$FAKES/pm-3p" ctl up wg-EX-1 >/dev/null
+    check "exempt uids: Android's check and the system login app, not the installed app" "1073 10050" "$(sed 's/ *$//' "$STATE/exempt_uids")"
+    check "no 5014 rule for the installed app's uid" "0 2" "$(grep -c 'uidrange 10999-10999' "$STATE/rules.want") $(grep -c 'uidrange 10050-10050' "$STATE/rules.want")"
+    if [ "${WGS_UIDS:-}" = 1 ]; then
+        ex_dev() { ip route get 1.1.1.1 mark 0x10064 uid "$1" 2>&1 | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n1; }
+        check "the installed app's traffic on Wi-Fi goes into the tunnel, the login app's stays on Wi-Fi" "wgs0 wlan0" "$(ex_dev 10999) $(ex_dev 10050)"
+    else
+        echo "  skip uid routes (no subuid range: unshare --map-auto failed)"
+    fi
+    ctl down >/dev/null
+fi
+
 if want watchdog; then
     echo "watchdog: service.sh, ip monitor fast capture, restart"
     reset_state
