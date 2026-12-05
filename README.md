@@ -44,7 +44,7 @@ Android sees no VPN - no key icon, no `VpnService`, nothing an app can detect or
 - **Your choice is not a failure** - turn the tunnel off or pause it (15 min / 1 h / 4 h) and the phone simply uses your connection
 - **IPv4 and IPv6** - a tunnel with an IPv6 address and `::/0` carries IPv6 too; one without blocks IPv6 while it is on, so nothing goes around it
 - **Wi-Fi ↔ mobile data** - followed the moment Android switches: the watchdog watches Android's network rules and acts at once, not on its next check
-- **Every internet network, not only the current one** - mobile data kept up in the background while you are on Wi-Fi, a Wi-Fi Android is still checking: whatever an app or Android sends over them goes through the tunnel too. A new network is caught the moment Android creates it. Only Android's own network check and the login page of a hotel / airport Wi-Fi go out on the network itself, so a broken Wi-Fi is never taken for a working one and a login page can open (and Google Pay's server for Play services, see below)
+- **Every internet network, not only the current one** - mobile data kept up in the background while you are on Wi-Fi, a Wi-Fi Android is still checking: whatever an app or Android sends over them goes through the tunnel too. A new network is caught the moment Android creates it. Only Android's own network check and the login page of a hotel / airport Wi-Fi go out on the network itself, so a broken Wi-Fi is never taken for a working one and a login page can open (and Google Pay's server for Play services, see below, and every connection to the tunnel server's own address, rule 5000)
 - **Host-name endpoints** - a home server on dynamic DNS works; the name is looked up again if the tunnel stops answering
 - **IPv6 endpoints** - a server address written as `[2001:db8::1]:51820` works on a network that has IPv6
 - **LAN DNS through the tunnel** (opt-in) - while the tunnel is up, lookups sent to a resolver on your Wi-Fi (the router) go to the tunnel's DNS too, so the router does not see them
@@ -72,7 +72,7 @@ your Wi-Fi or mobile network → VPN server → internet
 
 | Rule | What for |
 |---|---|
-| 5000 | The tunnel's own encrypted packets to the server go out through your network |
+| 5000 | The tunnel's own encrypted packets to the server go out through your network - by address: any app's connection to the server's address goes out the same way |
 | 5001 | Only while a host-name server is looked up (a few seconds): root's DNS query to the resolver goes out through your network |
 | 5010–5013 | Local destinations stay local: Wi-Fi LAN, hotspot devices, the local range of every other network |
 | 5014 | Android's own network check (NetworkStack) and the captive portal login page stay on the network they are for |
