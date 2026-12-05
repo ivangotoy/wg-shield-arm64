@@ -41,6 +41,7 @@ Google Pay with the tunnel on (opt-in), bounded host-name lookups, speed test fi
 ### Fork fixes after 2.10-ci13
 
 * **Only the system's login app stays outside the tunnel, not any app named like it** - the hotel / airport login page's exemption (rule 5014) took the uid of every installed package whose name contains `captiveportal`. An app installed under such a name had its traffic on Wi-Fi sent outside the tunnel, also with the kill switch on. Now only system packages are taken (`pm list packages -U -s`)
+* **Log: Clear confirms even when the lines cannot be read again at once** - after a successful *Clear*, the page read the log again and only then said *Log cleared*. When that read got no answer, the page said nothing and kept showing the deleted lines until the next read 6 s later. Now the old lines go and *Log cleared* is shown at once; a read of the log that gets no answer keeps what is shown
 
 ---
 

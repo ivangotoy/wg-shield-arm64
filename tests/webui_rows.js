@@ -152,6 +152,20 @@ process.on('exit', () => { if (!asyncDone) { console.log('  FAIL the openExt che
   let exThrew = false;
   try { await vm.runInContext('checkExit', ctx)(); } catch (e) { exThrew = true; }
   check('checkExit: no answer ends "Asking..." with a message, no rejection', !exThrew && /no answer/i.test((els['exit-sub'] || {}).textContent || '') && !/Asking/.test(els['exit-sub'].textContent));
+  // Log: Clear succeeds, the reload of the lines that follows gets no answer:
+  // the page says the log was cleared, the old lines are gone, nothing rejected
+  {
+    const ctlL = ctx.ctl, ct0 = ctx.clearTimeout;
+    ctx.clearTimeout = () => {};
+    ctx.ctl = async (args) => { if (args === 'log clear') return 'ok=1\n'; if (/^log \d/.test(args)) throw new Error('exec timeout'); return ''; };
+    vm.runInContext('LOGTXT = "2026-01-01 10:00:00 [INFO] old line example"; drawLog()', ctx);
+    const had = /old line example/.test(els['log-body'].innerHTML);
+    toasts.length = 0;
+    let lThrew = false;
+    try { await vm.runInContext('clearLog', ctx)({ classList: { contains: () => true, remove: () => {} }, textContent: '' }); } catch (e) { lThrew = true; }
+    check('Log: Clear done, the reload gets no answer: "Log cleared", old lines gone, no rejection', had && !lThrew && toasts.some(t => t[1] === 'ok' && /Log cleared/.test(t[0])) && !/old line example/.test(els['log-body'].innerHTML));
+    ctx.ctl = ctlL; ctx.clearTimeout = ct0;
+  }
   // Settings: Google Pay around the tunnel is on by default - a status without
   // the gpay key (none written yet) shows it on, only gpay=0 shows it off
   const sEls = {};

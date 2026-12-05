@@ -1224,12 +1224,13 @@ const LVL = { INFO: true, WARN: true, ERROR: true };
 let LOGTXT = '';
 function toggleLvl(b) { LVL[b.dataset.l] = !LVL[b.dataset.l]; b.classList.toggle('on', LVL[b.dataset.l]); drawLog(); }
 let _logGen = 0;   // a load that started before Clear must not bring the old lines back
-async function loadLog() { const g = _logGen; const t = await ctl('log 300', 15000); if (g !== _logGen) return; LOGTXT = t; drawLog(); }
+// a read that gets no answer keeps what is shown (the Log tab asks every 6 s)
+async function loadLog() { const g = _logGen; const t = await ctl('log 300', 15000).catch(() => null); if (t === null || g !== _logGen) return; LOGTXT = t; drawLog(); }
 async function clearLog(b) {
   if (!armed(b)) return;
   _logGen++;
   const r = parseKV(await ctl('log clear', 15000));
-  if (r.ok === '1') { _logGen++; await loadLog(); toast('Log cleared', 'ok'); }
+  if (r.ok === '1') { _logGen++; LOGTXT = ''; drawLog(); toast('Log cleared', 'ok'); await loadLog(); }
   else toast(r.error || 'Could not clear the log', 'err');
 }
 function drawLog() {
