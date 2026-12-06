@@ -2751,32 +2751,37 @@ fi
 if want zip_newline; then
     echo "zip_newline: a zip entry whose name holds a line break and a path makes root read no file outside the zip"
     reset_state
-    # a usable tunnel file outside the zip; the entry's name ends in its path
-    conf "$RUN/outside.conf" 203.0.113.118:51820
-    python3 -I - "$WGS_DL/nl.zip" "$RUN/outside.conf" <<'EOF'
+    if command -v python3 >/dev/null; then
+        # a usable tunnel file outside the zip; the entry's name ends in its path
+        conf "$RUN/outside.conf" 203.0.113.118:51820
+        python3 -I - "$WGS_DL/nl.zip" "$RUN/outside.conf" <<'EOF'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w") as z:
     z.writestr("a\n" + sys.argv[2], "not a tunnel\n")
 EOF
-    out=$(ctl import nl.zip 2>&1)
-    check "import: the outside file not imported" "0 0" "$(echo "$out" | grep -c '^imported=outside') $(ctl list | grep -c '203\.0\.113\.118')"
-    ctl removeall >/dev/null
-    mkdir -p "$WGS_BACKUP_ROOT"; cp "$WGS_DL/nl.zip" "$WGS_BACKUP_ROOT/wg-shield-backup.zip"
-    out=$(ctl restore 2>&1)
-    check "restore: the outside file not imported" "0 0" "$(echo "$out" | grep -c '^imported=outside') $(ctl list | grep -c '203\.0\.113\.118')"
-    rm -f "$WGS_DL/nl.zip" "$WGS_BACKUP_ROOT/wg-shield-backup.zip" "$RUN/outside.conf"
+        out=$(ctl import nl.zip 2>&1)
+        check "import: the outside file not imported" "0 0" "$(echo "$out" | grep -c '^imported=outside') $(ctl list | grep -c '203\.0\.113\.118')"
+        ctl removeall >/dev/null
+        mkdir -p "$WGS_BACKUP_ROOT"; cp "$WGS_DL/nl.zip" "$WGS_BACKUP_ROOT/wg-shield-backup.zip"
+        out=$(ctl restore 2>&1)
+        check "restore: the outside file not imported" "0 0" "$(echo "$out" | grep -c '^imported=outside') $(ctl list | grep -c '203\.0\.113\.118')"
+        rm -f "$WGS_DL/nl.zip" "$WGS_BACKUP_ROOT/wg-shield-backup.zip" "$RUN/outside.conf"
+    else
+        echo "  skip (python3 missing)"
+    fi
 fi
 
 if want zip_links; then
     echo "zip_links: symlink entries in an export zip or the backup make root neither write nor import a file outside it"
     reset_state
-    # a usable tunnel file outside the zip, in a folder of its own
-    LO="$RUN/linkout"; rm -rf "$LO"; mkdir -p "$LO"
-    conf "$LO/outside.conf" 203.0.113.127:51820
-    # one zip per shape: a link to the folder (absolute, relative) with a
-    # file written through it, a .conf entry that is a link to the outside file
-    for shape in abs rel file; do
-        python3 -I - "$WGS_DL/link-$shape.zip" "$LO" "$shape" <<'EOF'
+    if command -v python3 >/dev/null; then
+        # a usable tunnel file outside the zip, in a folder of its own
+        LO="$RUN/linkout"; rm -rf "$LO"; mkdir -p "$LO"
+        conf "$LO/outside.conf" 203.0.113.127:51820
+        # one zip per shape: a link to the folder (absolute, relative) with a
+        # file written through it, a .conf entry that is a link to the outside file
+        for shape in abs rel file; do
+            python3 -I - "$WGS_DL/link-$shape.zip" "$LO" "$shape" <<'EOF'
 import sys, zipfile, stat
 p, out, shape = sys.argv[1:]
 def link(z, name, target):
@@ -2787,16 +2792,19 @@ with zipfile.ZipFile(p, "w") as z:
     if shape == "rel": link(z, "lnk", "../../../linkout"); z.writestr("lnk/planted.conf", "x\n")
     if shape == "file": link(z, "x.conf", out + "/outside.conf")
 EOF
-    done
-    for shape in abs rel file; do ctl import "link-$shape.zip" >/dev/null 2>&1; done
-    check "import: nothing written outside, the outside file not imported" "outside.conf 0" "$(find "$LO" -mindepth 1 -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//') $(ctl list | grep -c '203\.0\.113\.127')"
-    mkdir -p "$WGS_BACKUP_ROOT"
-    for shape in abs rel file; do
-        cp "$WGS_DL/link-$shape.zip" "$WGS_BACKUP_ROOT/wg-shield-backup.zip"
-        ctl restore >/dev/null 2>&1
-    done
-    check "restore: nothing written outside, the outside file not imported" "outside.conf 0" "$(find "$LO" -mindepth 1 -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//') $(ctl list | grep -c '203\.0\.113\.127')"
-    rm -rf "$LO" "$WGS_DL"/link-*.zip "$WGS_BACKUP_ROOT/wg-shield-backup.zip"
+        done
+        for shape in abs rel file; do ctl import "link-$shape.zip" >/dev/null 2>&1; done
+        check "import: nothing written outside, the outside file not imported" "outside.conf 0" "$(find "$LO" -mindepth 1 -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//') $(ctl list | grep -c '203\.0\.113\.127')"
+        mkdir -p "$WGS_BACKUP_ROOT"
+        for shape in abs rel file; do
+            cp "$WGS_DL/link-$shape.zip" "$WGS_BACKUP_ROOT/wg-shield-backup.zip"
+            ctl restore >/dev/null 2>&1
+        done
+        check "restore: nothing written outside, the outside file not imported" "outside.conf 0" "$(find "$LO" -mindepth 1 -printf '%f\n' | sort | tr '\n' ' ' | sed 's/ $//') $(ctl list | grep -c '203\.0\.113\.127')"
+        rm -rf "$LO" "$WGS_DL"/link-*.zip "$WGS_BACKUP_ROOT/wg-shield-backup.zip"
+    else
+        echo "  skip (python3 missing)"
+    fi
 fi
 
 if want parse_glob; then
