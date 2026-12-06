@@ -3330,6 +3330,20 @@ if want semicolon_line; then
     rm -rf "$RUN/sc"
 fi
 
+if want inline_comment; then
+    echo "inline_comment: a comment after a value (Key = value # note) is read the way wg reads it"
+    printf '%s\n' '[Interface]' 'PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= # my key' 'Address = 192.0.2.2/32 # inside' 'DNS = 192.0.2.1 # resolver' '' \
+        '[Peer] # the server' 'PublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB= # its key' 'AllowedIPs = 0.0.0.0/0 # all' 'Endpoint = 203.0.113.62:51820 # home' > "$WGS_DL/wg-IC-1.conf"
+    out=$(ctl import wg-IC-1.conf 2>&1)
+    check "imported; its row: endpoint, address, valid" "1 1|203.0.113.62:51820|192.0.2.2/32|1" "$(echo "$out" | kv ok) $(echo "$out" | kv imported)|$(ctl poll | sed -n 's/^t=wg-IC-1|//p' | cut -d'|' -f1-3)"
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    out=$($TSH -c '. "$WGS_MODDIR/sh/common.sh"; . "$WGS_MODDIR/sh/tunnels.sh"; . "$WGS_MODDIR/sh/net.sh"
+        tun_parse "$1"; tun_setconf "$1" "$2"; tun_privkey "$1"' sh "$WGS_DATA/tunnels/wg-IC-1.conf" "$RUN/ic.out")
+    check "the private key without the comment; keepalive added under [Peer] # ..." "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= 1" "$out $(grep -c '^PersistentKeepalive = 25$' "$RUN/ic.out")"
+    rm -f "$RUN/ic.out" "$WGS_DL/wg-IC-1.conf"
+    ctl remove wg-IC-1 >/dev/null
+fi
+
 echo
 echo "passed $PASS, failed $FAILN"
 [ "$FAILN" = 0 ]

@@ -19,6 +19,7 @@ tun_parse() {
     _out=$(tr -d '\r' 2>/dev/null < "$1" | awk '
     function trim(s) { gsub(/[ \t]/, "", s); return s }
     /^[ \t]*[#;]/ { next }
+    { sub(/#.*/, "") }
     /^[ \t]*\[/ {
         s = tolower(trim($0))
         if (s == "[interface]") { sec = "i"; ni++ } else if (s == "[peer]") { sec = "p"; np++ } else sec = "x"
@@ -184,7 +185,7 @@ tun_setconf() {
             if (k == "endpoint" && ep != "") { print "Endpoint = " ep; next }
             if (k == "address" || k == "dns" || k == "mtu" || k == "table" || k == "preup" || k == "postup" || k == "predown" || k == "postdown" || k == "saveconfig") next
             print line
-            h = line; gsub(/[ \t]/, "", h)
+            h = line; sub(/#.*/, "", h); gsub(/[ \t]/, "", h)
             if (tolower(h) == "[peer]" && addka == "1") print "PersistentKeepalive = 25"
         }' > "$2" )
 }

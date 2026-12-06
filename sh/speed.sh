@@ -85,7 +85,7 @@ test_stale() {
 # private key of a tunnel file (only compared, never printed)
 tun_privkey() {
     tr -d '\r' < "$1" 2>/dev/null | awk '{ l = $0; sub(/^[ \t]+/, "", l); k = l; sub(/[ \t]*=.*/, "", k)
-        if (tolower(k) == "privatekey") { sub(/^[^=]*=[ \t]*/, "", l); sub(/[ \t]+$/, "", l); print l; exit } }'
+        if (tolower(k) == "privatekey") { sub(/^[^=]*=[ \t]*/, "", l); sub(/#.*/, "", l); sub(/[ \t]+$/, "", l); print l; exit } }'
 }
 
 # tunnel NAME in box BOX? (FAVLIST = fav_names, read once)

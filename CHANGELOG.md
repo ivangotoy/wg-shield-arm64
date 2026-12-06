@@ -53,6 +53,7 @@ Google Pay with the tunnel on (opt-in), bounded host-name lookups, speed test fi
 
 * **Send a test notification no longer reports a failure for a notification that was shown** - the command judged the post by the last line of the log; a line the watchdog wrote in between made it answer *could not be posted*. It now goes by the post's own result
 * **A tunnel file with a `;` comment line can be switched on** - import reads a line starting with `;` as a comment, but the tunnel load passed it on to `wg` / `awg`, and `wg` refuses such a line ("Line unrecognized"): the tunnel showed *Error* (the tunnel file was refused). Such lines are now left out of what the tool gets, also for the speed test
+* **A tunnel file with a comment after a value imports** - `wg` reads `Key = value # note` as the value alone, but import kept the comment in the value and skipped the file (a bad endpoint, a key that is not 44 characters, no `0.0.0.0/0`). Import now reads such a line the way `wg` does; a `[Peer] # note` line still gets the 25 s keepalive, and the speed test still sees two such files with one key as the same key
 
 ---
 
