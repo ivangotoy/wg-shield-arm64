@@ -1363,6 +1363,7 @@ EOF
     ctl set ks_error 1 >/dev/null
     rm -rf "$WGS_IPT_DIR"; : > "$RUN/kill.iptables"
     WGS_IPT="$FAKES/iptables-k" ctl up wg-KD-4 >/dev/null 2>&1
+    check "IPv4: the first set-up killed" no "$([ -f "$RUN/kill.iptables" ] && echo yes || echo no)"
     rm -f "$WGS_DATA/tunnels/wg-KD-4.conf"
     ctl status >/dev/null
     check "IPv4, kill switch on error: blocked, nothing of ours left in iptables" "error blocked 0" "$(st state) $(route_of) $(nat | grep -c -- 'wgs_dns')"
