@@ -105,9 +105,10 @@ BASE=$(git -C "$D/seed" rev-parse HEAD)
 printf '[url "%s"]\n\tinsteadOf = %s/o/r.git\n' "$BARE" "$FORGE" > "$D/gitconfig"
 
 # curl: the forge. State in $CI_FAKE (draft, the uploaded asset, the release's
-# tag and target, the request bodies post.json / patch.json), every call as
-# "METHOD URL-path" in $CI_FAKE/calls; a call whose arguments hold the token is
-# noted as TOKEN-IN-ARGV. The release is what the bodies ask for (a draft only
+# tag and target, the request bodies post.json / patch.json, the asset's name),
+# every call as "METHOD URL-path" in $CI_FAKE/calls; a call whose arguments
+# hold the token is noted as TOKEN-IN-ARGV. The asset is public at
+# /o/r/releases/download/TAG/NAME once the release is published. The release is what the bodies ask for (a draft only
 # when the POST says so; the publish PATCH sets draft and target_commitish) and
 # its tag exists once it is published, at the commit its target names in
 # CI_FAKE_BARE. CI_FAKE_MODE: a scenario name above
@@ -176,9 +177,16 @@ case "$m $p" in
         echo ']' ;;
     "POST $A/releases/7/assets?name="*)
         [ "$CI_FAKE_MODE" = upload_fail ] && exit 22
+        printf '%s\n' "${p#*assets?name=}" > "$F/asset_name"
         cp "${fa#attachment=@}" "$F/asset"; echo '{"id": 9}' ;;
     "GET $A/releases/7/assets/9") echo '{"browser_download_url": "https://forge.example.invalid/attachments/9"}' ;;
-    "GET /attachments/9"|"GET /o/r/releases/download/"*) [ -f "$F/asset" ] || exit 22; out < "$F/asset" ;;
+    "GET /attachments/9") [ -f "$F/asset" ] || exit 22; out < "$F/asset" ;;
+    "GET /o/r/releases/download/"*)
+        # the public link: the published release's tag, the asset's name
+        r=${p#/o/r/releases/download/}
+        [ "$(cat "$F/draft" 2>/dev/null)" = False ] && [ "${r%%/*}" = "$(cat "$F/tag" 2>/dev/null)" ] &&
+            [ "${r#*/}" = "$(cat "$F/asset_name" 2>/dev/null)" ] && [ -f "$F/asset" ] || exit 22
+        out < "$F/asset" ;;
     "PATCH $A/releases/7")
         printf '%s\n' "$d" > "$F/patch.json"; : > "$F/patched"
         if [ "$CI_FAKE_MODE" != after_publish ]; then
