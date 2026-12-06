@@ -1247,6 +1247,13 @@ if want dns6; then
     SN6="-A wgs_dnss -o wgs0 -d fd00::53 -p udp --dport 53 ! -s fd00::2 -j SNAT --to-source fd00::2"
     reset_state; rm -rf "$WGS_IPT_DIR"
     echo 0 > "$WGS_PROC6/all/disable_ipv6"; mkdir -p "$WGS_PROC6/wgs0"; echo 0 > "$WGS_PROC6/wgs0/disable_ipv6"
+    # a Wi-Fi with IPv6, netd's IPv6 rules as for IPv4: what the module's
+    # rules do not stop goes out on it
+    ip -6 addr add fd11::50/64 dev wlan0 nodad 2>/dev/null
+    ip -6 route add default via fd11::1 dev wlan0 table 1028 2>/dev/null
+    ip -6 rule add pref 16000 fwmark 0x10064/0x1ffff iif lo lookup 1028
+    ip -6 rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1028
+    ip -6 rule add pref 32000 unreachable
     conf "$WGS_DL/wg-CH-6.conf" 203.0.113.66:51820
     sed -i 's#^Address = .*#Address = 10.2.0.2/32, fd00::2/128#; s#^AllowedIPs = .*#AllowedIPs = 0.0.0.0/0, ::/0#; s#^DNS = .*#DNS = 10.2.0.1, fd00::53#' "$WGS_DL/wg-CH-6.conf"
     ctl import wg-CH-6.conf >/dev/null
@@ -1306,6 +1313,9 @@ except OSError:
     else
         echo "  skip real ip6tables (no usable ip6tables nat/mangle or python3)"
     fi
+    ip -6 rule del pref 32000 unreachable; ip -6 rule del pref 31000; ip -6 rule del pref 16000
+    ip -6 route del default via fd11::1 dev wlan0 table 1028 2>/dev/null
+    ip -6 addr del fd11::50/64 dev wlan0 2>/dev/null
     echo 1 > "$WGS_PROC6/all/disable_ipv6"
     export WGS_IP="$REALIP"
 fi
@@ -2102,6 +2112,13 @@ if want endpoint6; then
     echo 0 > "$WGS_PROC6/all/disable_ipv6"           # the phone has IPv6
     ip -6 addr add fd11::50/64 dev wlan0 nodad 2>/dev/null
     ip -6 route add default via fd11::1 dev wlan0 table 1028 2>/dev/null
+    # netd's IPv6 rules as for IPv4: what the module's rules do not stop goes out.
+    # The network's own prefix in its table too, as netd keeps it: with rule
+    # 32000 the default route can only be added back through it
+    ip -6 route add fd11::/64 dev wlan0 table 1028 2>/dev/null
+    ip -6 rule add pref 16000 fwmark 0x10064/0x1ffff iif lo lookup 1028
+    ip -6 rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1028
+    ip -6 rule add pref 32000 unreachable
     e4() { ip rule | awk '$1 == "5000:" { for (i = 1; i < NF; i++) if ($i == "to") printf "%s ", $(i + 1) }' | sed 's/ $//'; }
     e6() { ip -6 rule | awk '$1 == "5000:" { for (i = 1; i < NF; i++) if ($i == "to") printf "%s ", $(i + 1) }' | sed 's/ $//'; }
     # ip that notes, at the moments wgs0 (or the speed test's wgt0) would send
@@ -2206,6 +2223,8 @@ EOF
     conf "$WGS_DL/wg-ZZ-5.conf" 203.0.113.95:51820
     check "IPv4 endpoint as before" "1 1" "$(ctl import wg-ZZ-5.conf | kv imported) $(ctl list | grep -c '^tunnel=wg-ZZ-5 endpoint=203.0.113.95:51820 ')"
     ip -6 route del default via fd11::1 dev wlan0 table 1028 2>/dev/null
+    ip -6 rule del pref 32000 unreachable; ip -6 rule del pref 31000; ip -6 rule del pref 16000
+    ip -6 route del fd11::/64 dev wlan0 table 1028 2>/dev/null
     ip -6 addr del fd11::50/64 dev wlan0 2>/dev/null
     echo 1 > "$WGS_PROC6/all/disable_ipv6"
     unset WGS_IPLOG
