@@ -112,7 +112,9 @@ printf '[url "%s"]\n\tinsteadOf = %s/o/r.git\n' "$BARE" "$FORGE" > "$D/gitconfig
 # hold the token is noted as TOKEN-IN-ARGV. The asset is public at
 # /o/r/releases/download/TAG/NAME once the release is published. An API call
 # without the token's header (-H, or -H @file as module-ci.sh sends it) is
-# refused (401); every call is noted with its auth in $CI_FAKE/auth. An HTTP
+# refused (401); every call is noted with its auth in $CI_FAKE/auth. A release
+# POST or PATCH body without Content-Type: application/json (curl -d sends it
+# form-encoded) is refused (422). An HTTP
 # error fails curl (exit 22) only with --fail / --fail-with-body (-f), as
 # curl does; without, the error reply is printed and curl exits 0. The release is what the bodies ask for (a draft only
 # when the POST says so; the publish PATCH sets draft and target_commitish) and
@@ -120,7 +122,7 @@ printf '[url "%s"]\n\tinsteadOf = %s/o/r.git\n' "$BARE" "$FORGE" > "$D/gitconfig
 # CI_FAKE_BARE. CI_FAKE_MODE: a scenario name above
 cat > "$D/bin/curl" <<'EOF'
 #!/bin/sh
-F=$CI_FAKE; m=GET; o=""; w=""; fa=""; u=""; d=""; au=no; fail=0
+F=$CI_FAKE; m=GET; o=""; w=""; fa=""; u=""; d=""; au=no; fail=0; ct=""
 for a in "$@"; do case "$a" in *tok-example*) echo TOKEN-IN-ARGV >> "$F/calls" ;; esac; done
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -131,6 +133,7 @@ while [ $# -gt 0 ]; do
         -d) d=$2; shift ;;
         -H) case "$2" in @*) h=$(cat "${2#@}" 2>/dev/null) ;; *) h=$2 ;; esac
             [ "$h" = "Authorization: token tok-example" ] && au=yes
+            case "$h" in [Cc]ontent-[Tt]ype:*) ct=${h#*:}; ct=${ct# } ;; esac
             shift ;;
         --connect-timeout|--max-time|--retry) shift ;;
         --fail|--fail-with-body) fail=1 ;;
@@ -167,6 +170,7 @@ case "$m $p" in
         if [ -n "$w" ]; then printf 200; exit 0; fi
         printf '{"commit": {"sha": "%s"}}\n' "$sha" ;;
     "POST $A/releases")
+        [ "$ct" = application/json ] || err 422
         [ "$CI_FAKE_MODE" = post_lost_none ] && exit 52
         printf '%s\n' "$d" > "$F/post.json"
         jf tag_name > "$F/tag"; jf target_commitish > "$F/target"
@@ -208,6 +212,7 @@ case "$m $p" in
             [ "${r#*/}" = "$(cat "$F/asset_name" 2>/dev/null)" ] && [ -f "$F/asset" ] || err 404
         out < "$F/asset" ;;
     "PATCH $A/releases/7")
+        [ "$ct" = application/json ] || err 422
         [ "$CI_FAKE_MODE" = patch_refused ] && err 409
         printf '%s\n' "$d" > "$F/patch.json"; : > "$F/patched"
         if [ "$CI_FAKE_MODE" != after_publish ]; then
