@@ -187,6 +187,17 @@ process.on('exit', () => { if (!asyncDone) { console.log('  FAIL the openExt che
     check(`speed test of a box of ${n} tunnels (both types): the page waits ${want / 1000} s for it`, !tThrew && !!c && c[0] === "test 'BG'" && c[1] === want);
   }
   ctx.ctl = ctl0;
+  // Copy report without navigator.clipboard: the page says "Report copied"
+  // only when the copy worked (execCommand returns false when it did not)
+  const nav0 = ctx.navigator;
+  ctx.navigator = {};
+  for (const [res, want] of [[false, 'err'], [true, 'ok']]) {
+    ctx.document = { getElementById: () => ({ textContent: 'report' }), createElement: () => ({ select() {}, remove() {} }), body: { appendChild() {} }, execCommand: () => res };
+    toasts.length = 0;
+    vm.runInContext('copyDiag', ctx)();
+    check(`Copy report, the copy ${res ? 'works: "Report copied"' : 'fails: an error toast, not "Report copied"'}`, toasts.length === 1 && toasts[0][1] === want && /Report copied/.test(toasts[0][0]) === res);
+  }
+  ctx.navigator = nav0;
   ctx.document = doc; delete ctx.ksu;
 })().catch(e => check(`openExt checks: no exception (${e && e.message})`, false))
   .finally(() => { asyncDone = true; process.exit(fail ? 1 : 0); });

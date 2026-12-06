@@ -1197,8 +1197,10 @@ function copyDiag() {
 }
 function fallbackCopy(t, done) {
   const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select();
-  try { document.execCommand('copy'); done(); } catch (e) { toast('Copy failed - select the text by hand', 'err'); }
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) { /* ok stays false */ }
   ta.remove();
+  if (ok) done(); else toast('Copy failed - select the text by hand', 'err');
 }
 
 // ── Exit address (on demand only) ───────────────────────────────────────
