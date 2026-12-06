@@ -74,6 +74,7 @@
 #                 part (build-user) with TREE's module-ci.conf: what the
 #                 module zip holds at its top level
 set -u
+[ $# -ge 2 ] || { echo "usage: bash tests/ci_release.sh SCRIPT DIR [TREE]" >&2; exit 2; }
 S=$(readlink -f "$1"); D=$2; TREE=${3:-}
 rm -rf "$D"; mkdir -p "$D/bin" "$D/home" "$D/tmp" "$D/seed"
 D=$(cd "$D" && pwd)
