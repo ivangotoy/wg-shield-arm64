@@ -1447,7 +1447,7 @@ if want webui; then
             sed -n '/<script>/,/<\/script>/p' "$pg" | sed '1d;$d' > "$RUN/webui/$b.js"
             check "$b.html: page script parses (node --check)" 0 "$(node --check "$RUN/webui/$b.js" >/dev/null 2>&1; echo $?)"
         done
-        check "no inline handler interpolates a value (every page)" 0 "$(cat "$REPO"/webroot/*.html | grep -cE "on[a-z]+[[:space:]]*=[[:space:]]*[\"'][^\"']*[$][{]")"
+        check "no inline handler interpolates a value (every page)" 0 "$(cat "$REPO"/webroot/*.html | grep -cE "on[a-z]+[[:space:]]*=[[:space:]]*(\"[^\"]*|'[^']*)?[$][{]")"
         node "$REPO/tests/webui_rows.js" "$REPO/webroot/index.html" > "$RUN/webui/rows.txt" 2>&1
         while IFS= read -r l; do
             case "$l" in
