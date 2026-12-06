@@ -3303,6 +3303,21 @@ if want speed_moved; then
     check "the moved tunnel untested, the other keeps the result, also imported again on its server; both moved: no line left" "1 1 50000 90000 1 0" "$b $(grep -c . "$WGS_DATA/speedtest")"
 fi
 
+if want notify_test; then
+    echo "notify_test: the test notification is judged by its post, not by the log's last line"
+    mkdir -p "$RUN/nt"
+    # tail that finds another line after the notification's own (the watchdog
+    # logs at any moment), then reads the log as usual
+    printf '#!/bin/sh\nprintf "%%s\\n" "2026-01-01 00:00:00 [INFO] another line" >> "%s"\nexec "%s" "$@"\n' "$WGS_DATA/logs/wg-shield.log" "$(command -v tail)" > "$RUN/nt/tail"
+    printf '#!/bin/sh\nexit 1\n' > "$RUN/nt/su-fail"
+    chmod 755 "$RUN/nt/tail" "$RUN/nt/su-fail"
+    out=$(PATH="$RUN/nt:$PATH" ctl notifytest 2>&1)
+    check "posted, another log line after it: ok" "1|" "$(echo "$out" | kv ok)|$(echo "$out" | sed -n 's/^error=//p')"
+    out=$(WGS_SU="$RUN/nt/su-fail" ctl notifytest 2>&1)
+    check "the post refused: the error" "0|the notification could not be posted (see Log)" "$(echo "$out" | kv ok)|$(echo "$out" | sed -n 's/^error=//p')"
+    rm -rf "$RUN/nt"
+fi
+
 echo
 echo "passed $PASS, failed $FAILN"
 [ "$FAILN" = 0 ]

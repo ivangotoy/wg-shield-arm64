@@ -511,8 +511,7 @@ case "$cmd" in
         ;;
     notifytest)
         settings_load; S_NOTIFY=1
-        notify "Test notification - this is how WG Shield tells you when a tunnel could not be fixed."
-        if tail -n 1 "$LOG" 2>/dev/null | grep -q 'notification: Test'; then echo "ok=1"; else fail "the notification could not be posted (see Log)"; fi
+        if notify "Test notification - this is how WG Shield tells you when a tunnel could not be fixed."; then echo "ok=1"; else fail "the notification could not be posted (see Log)"; fi
         ;;
     files)
         echo "ok=1"
