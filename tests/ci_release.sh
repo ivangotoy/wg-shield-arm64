@@ -11,6 +11,8 @@
 # compares them.
 #   upload_fail   the asset upload fails while the release is a draft
 #   patch_lost    the publish PATCH is applied, its reply is lost
+#   patch_refused the forge refuses the publish PATCH (HTTP 409): the
+#                 release stays a draft and is deleted
 #   ok            the whole run: draft, upload, check, publish, update.json
 #   post_lost     the release POST is applied, its reply is lost: the draft
 #                 is found in the release list (exact tag, draft) and deleted
@@ -110,13 +112,15 @@ printf '[url "%s"]\n\tinsteadOf = %s/o/r.git\n' "$BARE" "$FORGE" > "$D/gitconfig
 # hold the token is noted as TOKEN-IN-ARGV. The asset is public at
 # /o/r/releases/download/TAG/NAME once the release is published. An API call
 # without the token's header (-H, or -H @file as module-ci.sh sends it) is
-# refused (401); every call is noted with its auth in $CI_FAKE/auth. The release is what the bodies ask for (a draft only
+# refused (401); every call is noted with its auth in $CI_FAKE/auth. An HTTP
+# error fails curl (exit 22) only with --fail / --fail-with-body (-f), as
+# curl does; without, the error reply is printed and curl exits 0. The release is what the bodies ask for (a draft only
 # when the POST says so; the publish PATCH sets draft and target_commitish) and
 # its tag exists once it is published, at the commit its target names in
 # CI_FAKE_BARE. CI_FAKE_MODE: a scenario name above
 cat > "$D/bin/curl" <<'EOF'
 #!/bin/sh
-F=$CI_FAKE; m=GET; o=""; w=""; fa=""; u=""; d=""; au=no
+F=$CI_FAKE; m=GET; o=""; w=""; fa=""; u=""; d=""; au=no; fail=0
 for a in "$@"; do case "$a" in *tok-example*) echo TOKEN-IN-ARGV >> "$F/calls" ;; esac; done
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -129,6 +133,9 @@ while [ $# -gt 0 ]; do
             [ "$h" = "Authorization: token tok-example" ] && au=yes
             shift ;;
         --connect-timeout|--max-time|--retry) shift ;;
+        --fail|--fail-with-body) fail=1 ;;
+        --*) : ;;
+        -*f*) fail=1 ;;
         -*) : ;;
         *) u=$1 ;;
     esac
@@ -137,7 +144,13 @@ done
 p=${u#https://forge.example.invalid}
 echo "$m $p" >> "$F/calls"
 echo "$m $p auth=$au" >> "$F/auth"
-case "$p" in /api/*) if [ "$au" != yes ]; then [ -n "$w" ] && { printf 401; exit 0; }; exit 22; fi ;; esac
+# err CODE: the forge's error reply, as curl hands it on
+err() {
+    if [ -n "$w" ]; then printf '%s' "$1"; exit 0; fi
+    [ "$fail" = 1 ] && exit 22
+    printf '{"message": "example error %s"}\n' "$1" | out; exit 0
+}
+case "$p" in /api/*) [ "$au" = yes ] || err 401 ;; esac
 out() { if [ -n "$o" ] && [ "$o" != /dev/null ]; then cat > "$o"; else cat; fi; }
 # jf KEY: KEY of the request body, empty when it has none
 jf() { printf '%s' "$d" | python3 -I -c 'import json, sys; v = json.load(sys.stdin).get(sys.argv[1]); print("" if v is None else v)' "$1"; }
@@ -150,8 +163,8 @@ case "$m $p" in
         elif [ "$(cat "$F/draft" 2>/dev/null)" = False ] && [ "$t" = "$(cat "$F/tag" 2>/dev/null)" ]; then
             sha=$(git --git-dir="$CI_FAKE_BARE" rev-parse -q --verify "$(cat "$F/target" 2>/dev/null)^{commit}")
         fi
-        if [ -n "$w" ]; then if [ -n "$sha" ]; then printf 200; else printf 404; fi; exit 0; fi
-        [ -n "$sha" ] || exit 22
+        [ -n "$sha" ] || err 404
+        if [ -n "$w" ]; then printf 200; exit 0; fi
         printf '{"commit": {"sha": "%s"}}\n' "$sha" ;;
     "POST $A/releases")
         [ "$CI_FAKE_MODE" = post_lost_none ] && exit 52
@@ -165,7 +178,7 @@ case "$m $p" in
         # published release naming versionCode 4, a draft naming a higher one and
         # a published release without the line; page 2 a published release naming
         # CI_FAKE_PUBVC, its body with CRLF line ends; page 3 empty
-        [ "$CI_FAKE_MODE" = pub_fail ] && exit 22
+        [ "$CI_FAKE_MODE" = pub_fail ] && err 500
         [ -n "${CI_FAKE_PUBVC:-}" ] || { echo '[]'; exit 0; }
         case "$p" in
             *"&page=1") printf '%s\n' '[{"id": 20, "draft": false, "body": "Built by module-release #1.\nversionCode 4\nsha256 0"}, {"id": 21, "draft": true, "body": "versionCode 999"}, {"id": 22, "draft": false, "body": "no number here"}]' ;;
@@ -176,25 +189,26 @@ case "$m $p" in
         # the draft list (drafts=true&q=TAG): Forgejo matches q as a substring;
         # the release itself, a draft whose tag only contains it, a release
         # that is no draft
-        [ "$CI_FAKE_MODE" = post_lost_nolist ] && exit 22
+        [ "$CI_FAKE_MODE" = post_lost_nolist ] && err 500
         q=${p#*q=}; q=${q%%&*}
         printf '[{"id": 8, "tag_name": "%s0", "draft": true}, {"id": 11, "tag_name": "%s", "draft": false}' "$q" "$q"
         [ "$(cat "$F/draft" 2>/dev/null)" = True ] && printf ', {"id": 7, "tag_name": "%s", "draft": true}' "$q"
         [ "$CI_FAKE_MODE" = post_lost_two ] && printf ', {"id": 12, "tag_name": "%s", "draft": true}' "$q"
         echo ']' ;;
     "POST $A/releases/7/assets?name="*)
-        [ "$CI_FAKE_MODE" = upload_fail ] && exit 22
+        [ "$CI_FAKE_MODE" = upload_fail ] && err 500
         printf '%s\n' "${p#*assets?name=}" > "$F/asset_name"
         cp "${fa#attachment=@}" "$F/asset"; echo '{"id": 9}' ;;
     "GET $A/releases/7/assets/9") echo '{"browser_download_url": "https://forge.example.invalid/attachments/9"}' ;;
-    "GET /attachments/9") [ -f "$F/asset" ] || exit 22; out < "$F/asset" ;;
+    "GET /attachments/9") [ -f "$F/asset" ] || err 404; out < "$F/asset" ;;
     "GET /o/r/releases/download/"*)
         # the public link: the published release's tag, the asset's name
         r=${p#/o/r/releases/download/}
         [ "$(cat "$F/draft" 2>/dev/null)" = False ] && [ "${r%%/*}" = "$(cat "$F/tag" 2>/dev/null)" ] &&
-            [ "${r#*/}" = "$(cat "$F/asset_name" 2>/dev/null)" ] && [ -f "$F/asset" ] || exit 22
+            [ "${r#*/}" = "$(cat "$F/asset_name" 2>/dev/null)" ] && [ -f "$F/asset" ] || err 404
         out < "$F/asset" ;;
     "PATCH $A/releases/7")
+        [ "$CI_FAKE_MODE" = patch_refused ] && err 409
         printf '%s\n' "$d" > "$F/patch.json"; : > "$F/patched"
         if [ "$CI_FAKE_MODE" != after_publish ]; then
             v=$(jf target_commitish); [ -z "$v" ] || echo "$v" > "$F/target"
@@ -210,7 +224,7 @@ case "$m $p" in
     "GET $A/releases/11") echo '{"draft": false}' ;;
     "DELETE $A/releases/8"|"DELETE $A/releases/11"|"DELETE $A/releases/12") : ;;
     "GET /o/r/raw/branch/main/update.json") git --git-dir="$CI_FAKE_BARE" show main:update.json | out ;;
-    *) exit 22 ;;
+    *) err 404 ;;
 esac
 EOF
 chmod 755 "$D/bin/curl"
@@ -238,7 +252,7 @@ exec "$(command -v git)" "\$@"
 EOF
 chmod 755 "$D/bin/git"
 
-for mode in upload_fail patch_lost ok post_lost post_lost_two post_lost_nolist post_lost_none after_publish out_link; do
+for mode in upload_fail patch_lost patch_refused ok post_lost post_lost_two post_lost_nolist post_lost_none after_publish out_link; do
     R="$D/$mode"; O="$R/work/.ci-out"; mkdir -p "$R/work" "$R/fake"
     if [ "$mode" = out_link ]; then mkdir -p "$R/elsewhere"; ln -s ../elsewhere "$O"; else mkdir -p "$O"; fi
     # what the build step leaves: the built commit (no upstream merge), no
