@@ -355,14 +355,18 @@ uj=$(git --git-dir="$M/forge.git" show main:update.json | python3 -I -c 'import 
 echo "up_version_merge: rc=$rc update_json=$uj merge_on_main=$(git --git-dir="$M/forge.git" merge-base --is-ancestor "$MS" main 2>/dev/null && echo yes || echo no)"
 
 # the build step as root, after a build user that planted links: setpriv
-# runs only the build user's bash (as this user, never `kill -9 -1`: any other
-# call is recorded in SETPRIV_LOG), chown does nothing. Each scenario has its own repo, with SCRIPT as its module-ci.sh
-cat > "$D/bin/setpriv" <<'EOF'
-#!/bin/sh
-all="$*"
-while [ $# -gt 0 ]; do case "$1" in --*) shift ;; *) break ;; esac; done
-[ "$1" = bash ] && exec "$@"
-echo "$all" >> "$SETPRIV_LOG"
+# runs only the build user's bash (as this user), and only with the options
+# that drop root (--reuid=1000 --regid=1000 --clear-groups), never `kill -9 -1`;
+# every call is recorded in $D/setpriv.log (the build user's call comes with
+# the environment module-ci.sh cleared) and in SETPRIV_LOG. chown does nothing. Each scenario has its own repo, with SCRIPT as its module-ci.sh
+printf '#!/bin/sh\nALL_LOG=%s\n' "'$D/setpriv.log'" > "$D/bin/setpriv"
+cat >> "$D/bin/setpriv" <<'EOF'
+echo "$*" >> "$ALL_LOG"
+[ -z "${SETPRIV_LOG:-}" ] || echo "$*" >> "$SETPRIV_LOG"
+case " $* " in
+    " --reuid=1000 --regid=1000 --clear-groups bash "*) shift 3; exec "$@" ;;
+    *" bash "*) echo "setpriv: refused (example)" >&2; exit 1 ;;
+esac
 exit 0
 EOF
 printf '#!/bin/sh\nexit 0\n' > "$D/bin/chown"
@@ -406,7 +410,7 @@ EOF
     rc=$?
     d="$B/repo/.ci-out/desc"
     if [ -L "$d" ]; then k="link"; elif [ -f "$d" ]; then k="file"; else k="none"; fi
-    echo "$mode kills: $(grep -c -e '--reuid=1000 .*kill -9 -1' "$B/setpriv.log")"
+    echo "$mode setpriv: builds=$(grep -cxF -e "--reuid=1000 --regid=1000 --clear-groups bash $B/repo/.forgejo/module-ci.sh build-user $B/repo" "$D/setpriv.log") kills=$(grep -cx -e '--reuid=1000 --regid=1000 --clear-groups kill -9 -1' "$B/setpriv.log")"
     echo "$mode: rc=$rc secret=$(head -n1 "$B/secret" | tr -cd '[:print:]') victim=$(head -n1 "$B/victim" | tr -cd '[:print:]') desc=$k desc_secret=$(cat "$d" 2>/dev/null | grep -c secret-example) other=$(find "$B/other" -mindepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
 done
 
