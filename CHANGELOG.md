@@ -52,6 +52,7 @@ Google Pay with the tunnel on (opt-in), bounded host-name lookups, speed test fi
 ### Fork fixes after 2.10-ci15
 
 * **Send a test notification no longer reports a failure for a notification that was shown** - the command judged the post by the last line of the log; a line the watchdog wrote in between made it answer *could not be posted*. It now goes by the post's own result
+* **A tunnel file with a `;` comment line can be switched on** - import reads a line starting with `;` as a comment, but the tunnel load passed it on to `wg` / `awg`, and `wg` refuses such a line ("Line unrecognized"): the tunnel showed *Error* (the tunnel file was refused). Such lines are now left out of what the tool gets, also for the speed test
 
 ---
 

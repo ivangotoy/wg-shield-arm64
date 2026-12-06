@@ -179,6 +179,7 @@ tun_setconf() {
     tr -d '\r' 2>/dev/null < "$1" | awk -v addka="$( [ -z "$T_KA" ] && echo 1 || echo 0 )" -v ep="$3" '
         {
             line = $0; sub(/^[ \t]+/, "", line); k = line
+            if (line ~ /^;/) next
             if (index(k, "=") > 0) { k = substr(k, 1, index(k, "=") - 1); gsub(/[ \t]/, "", k); k = tolower(k) }
             if (k == "endpoint" && ep != "") { print "Endpoint = " ep; next }
             if (k == "address" || k == "dns" || k == "mtu" || k == "table" || k == "preup" || k == "postup" || k == "predown" || k == "postdown" || k == "saveconfig") next

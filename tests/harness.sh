@@ -3318,6 +3318,18 @@ if want notify_test; then
     rm -rf "$RUN/nt"
 fi
 
+if want semicolon_line; then
+    echo "semicolon_line: a ';' line, a comment to the parser, does not reach setconf (wg refuses it)"
+    mkdir -p "$RUN/sc"
+    conf "$RUN/sc/wg-SC-1.conf" 203.0.113.61:51820
+    printf '%s\n' '; a note' '  ; an indented note' '# a note wg skips itself' >> "$RUN/sc/wg-SC-1.conf"
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    out=$($TSH -c '. "$WGS_MODDIR/sh/common.sh"; . "$WGS_MODDIR/sh/tunnels.sh"
+        tun_parse "$1" && tun_setconf "$1" "$2" && echo parsed' sh "$RUN/sc/wg-SC-1.conf" "$RUN/sc/out")
+    check "parsed; no ';' line in what setconf gets, the keys and the '#' line there" "parsed 0 1 1 1" "$out $(grep -c '^;' "$RUN/sc/out") $(grep -c '^PublicKey' "$RUN/sc/out") $(grep -c '^PrivateKey' "$RUN/sc/out") $(grep -c '^#' "$RUN/sc/out")"
+    rm -rf "$RUN/sc"
+fi
+
 echo
 echo "passed $PASS, failed $FAILN"
 [ "$FAILN" = 0 ]
