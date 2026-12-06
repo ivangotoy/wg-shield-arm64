@@ -104,12 +104,16 @@ git -C "$D/seed" push -q "$BARE" main
 BASE=$(git -C "$D/seed" rev-parse HEAD)
 printf '[url "%s"]\n\tinsteadOf = %s/o/r.git\n' "$BARE" "$FORGE" > "$D/gitconfig"
 
-# curl: the forge. State in $CI_FAKE (draft, the uploaded asset), every call
-# as "METHOD URL-path" in $CI_FAKE/calls; a call whose arguments hold the
-# token is noted as TOKEN-IN-ARGV. CI_FAKE_MODE: a scenario name above
+# curl: the forge. State in $CI_FAKE (draft, the uploaded asset, the release's
+# tag and target, the request bodies post.json / patch.json), every call as
+# "METHOD URL-path" in $CI_FAKE/calls; a call whose arguments hold the token is
+# noted as TOKEN-IN-ARGV. The release is what the bodies ask for (a draft only
+# when the POST says so; the publish PATCH sets draft and target_commitish) and
+# its tag exists once it is published, at the commit its target names in
+# CI_FAKE_BARE. CI_FAKE_MODE: a scenario name above
 cat > "$D/bin/curl" <<'EOF'
 #!/bin/sh
-F=$CI_FAKE; m=GET; o=""; w=""; fa=""; u=""
+F=$CI_FAKE; m=GET; o=""; w=""; fa=""; u=""; d=""
 for a in "$@"; do case "$a" in *tok-example*) echo TOKEN-IN-ARGV >> "$F/calls" ;; esac; done
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -117,7 +121,8 @@ while [ $# -gt 0 ]; do
         -o) o=$2; shift ;;
         -w) w=$2; shift ;;
         -F) fa=$2; shift ;;
-        -H|-d|--connect-timeout|--max-time|--retry) shift ;;
+        -d) d=$2; shift ;;
+        -H|--connect-timeout|--max-time|--retry) shift ;;
         -*) : ;;
         *) u=$1 ;;
     esac
@@ -126,15 +131,25 @@ done
 p=${u#https://forge.example.invalid}
 echo "$m $p" >> "$F/calls"
 out() { if [ -n "$o" ] && [ "$o" != /dev/null ]; then cat > "$o"; else cat; fi; }
+# jf KEY: KEY of the request body, empty when it has none
+jf() { printf '%s' "$d" | python3 -I -c 'import json, sys; v = json.load(sys.stdin).get(sys.argv[1]); print("" if v is None else v)' "$1"; }
 A=/api/v1/repos/o/r
 case "$m $p" in
     "GET $A/releases/tags/"*|"GET $A/tags/"*)
-        if [ -n "$w" ]; then printf 404; exit 0; fi
-        if [ "$CI_FAKE_MODE" = after_publish ]; then printf '{"commit": {"sha": "%040d"}}\n' 0
-        else printf '{"commit": {"sha": "%s"}}\n' "$CI_FAKE_SHA"; fi ;;
+        # after_publish: the publish is answered, the tag points elsewhere
+        t=${p##*/tags/}; sha=""
+        if [ "$CI_FAKE_MODE" = after_publish ]; then [ -f "$F/patched" ] && sha=$(printf '%040d' 0)
+        elif [ "$(cat "$F/draft" 2>/dev/null)" = False ] && [ "$t" = "$(cat "$F/tag" 2>/dev/null)" ]; then
+            sha=$(git --git-dir="$CI_FAKE_BARE" rev-parse -q --verify "$(cat "$F/target" 2>/dev/null)^{commit}")
+        fi
+        if [ -n "$w" ]; then if [ -n "$sha" ]; then printf 200; else printf 404; fi; exit 0; fi
+        [ -n "$sha" ] || exit 22
+        printf '{"commit": {"sha": "%s"}}\n' "$sha" ;;
     "POST $A/releases")
         [ "$CI_FAKE_MODE" = post_lost_none ] && exit 52
-        echo True > "$F/draft"
+        printf '%s\n' "$d" > "$F/post.json"
+        jf tag_name > "$F/tag"; jf target_commitish > "$F/target"
+        if [ "$(jf draft)" = True ]; then echo True > "$F/draft"; else echo False > "$F/draft"; fi
         case "$CI_FAKE_MODE" in post_lost*) exit 52 ;; esac
         echo '{"id": 7}' ;;
     "GET $A/releases?draft=false&"*)
@@ -156,7 +171,7 @@ case "$m $p" in
         [ "$CI_FAKE_MODE" = post_lost_nolist ] && exit 22
         q=${p#*q=}; q=${q%%&*}
         printf '[{"id": 8, "tag_name": "%s0", "draft": true}, {"id": 11, "tag_name": "%s", "draft": false}' "$q" "$q"
-        [ -f "$F/draft" ] && printf ', {"id": 7, "tag_name": "%s", "draft": true}' "$q"
+        [ "$(cat "$F/draft" 2>/dev/null)" = True ] && printf ', {"id": 7, "tag_name": "%s", "draft": true}' "$q"
         [ "$CI_FAKE_MODE" = post_lost_two ] && printf ', {"id": 12, "tag_name": "%s", "draft": true}' "$q"
         echo ']' ;;
     "POST $A/releases/7/assets?name="*)
@@ -165,7 +180,11 @@ case "$m $p" in
     "GET $A/releases/7/assets/9") echo '{"browser_download_url": "https://forge.example.invalid/attachments/9"}' ;;
     "GET /attachments/9"|"GET /o/r/releases/download/"*) [ -f "$F/asset" ] || exit 22; out < "$F/asset" ;;
     "PATCH $A/releases/7")
-        [ "$CI_FAKE_MODE" = after_publish ] || echo False > "$F/draft"
+        printf '%s\n' "$d" > "$F/patch.json"; : > "$F/patched"
+        if [ "$CI_FAKE_MODE" != after_publish ]; then
+            v=$(jf target_commitish); [ -z "$v" ] || echo "$v" > "$F/target"
+            v=$(jf draft); [ -z "$v" ] || echo "$v" > "$F/draft"
+        fi
         [ "$CI_FAKE_MODE" = patch_lost ] && exit 52
         echo '{}' ;;
     "GET $A/releases/7")
@@ -194,7 +213,7 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
     z.write(sys.argv[2], "module.prop"); z.writestr("service.sh", "#!/system/bin/sh\n")' "$O/module.zip" "$R/module.prop"
     head0=$(git --git-dir="$BARE" rev-parse main)
     ( cd "$R" && env PATH="$D/bin:$PATH" HOME="$D/home" TMPDIR="$D/tmp" GIT_CONFIG_GLOBAL="$D/gitconfig" GIT_CONFIG_NOSYSTEM=1 \
-        CI_FAKE="$R/fake" CI_FAKE_MODE="$mode" CI_FAKE_SHA="$BASE" CI_FAKE_BARE="$BARE" \
+        CI_FAKE="$R/fake" CI_FAKE_MODE="$mode" CI_FAKE_BARE="$BARE" \
         RELEASE_TOKEN="$(printf 'tok-%s' example)" SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$BASE" RUN_NUMBER=3 \
         bash "$S" release "$R/work" > "$R/log" 2>&1 )
     rc=$?
@@ -248,7 +267,7 @@ python3 -I -c 'import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
     z.write(sys.argv[2], "module.prop")' "$U/work/.ci-out/module.zip" "$U/fork/module.prop"
 ( cd "$U" && env PATH="$D/bin:$PATH" HOME="$D/home" TMPDIR="$D/tmp" GIT_CONFIG_GLOBAL="$U/gitconfig" GIT_CONFIG_NOSYSTEM=1 \
-    CI_FAKE="$U/fake" CI_FAKE_MODE=ok CI_FAKE_SHA="$UB" CI_FAKE_BARE="$U/forge.git" \
+    CI_FAKE="$U/fake" CI_FAKE_MODE=ok CI_FAKE_BARE="$U/forge.git" \
     RELEASE_TOKEN="$(printf 'tok-%s' example)" SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$UB" RUN_NUMBER=3 \
     bash "$S" release "$U/work" > "$U/log" 2>&1 )
 rc=$?
@@ -275,7 +294,7 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
     z.write(sys.argv[2], "module.prop")' "$M/work/.ci-out/module.zip" "$M/b/module.prop"
 printf '[url "%s"]\n\tinsteadOf = %s/o/r.git\n' "$M/forge.git" "$FORGE" > "$M/gitconfig"
 ( cd "$M" && env PATH="$D/bin:$PATH" HOME="$D/home" TMPDIR="$D/tmp" GIT_CONFIG_GLOBAL="$M/gitconfig" GIT_CONFIG_NOSYSTEM=1 \
-    CI_FAKE="$M/fake" CI_FAKE_MODE=ok CI_FAKE_SHA="$MS" CI_FAKE_BARE="$M/forge.git" \
+    CI_FAKE="$M/fake" CI_FAKE_MODE=ok CI_FAKE_BARE="$M/forge.git" \
     RELEASE_TOKEN="$(printf 'tok-%s' example)" SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$UB" RUN_NUMBER=3 \
     bash "$S" release "$M/work" > "$M/log" 2>&1 )
 rc=$?
@@ -372,7 +391,7 @@ rs_build() {  # rs_build DIR - the build step, as root (stubs as above)
 }
 rs_release() {  # rs_release DIR - the release step on the build's results
     ( cd "$1" && env PATH="$D/bin:$PATH" HOME="$D/home" TMPDIR="$D/tmp" GIT_CONFIG_GLOBAL="$1/gitconfig" GIT_CONFIG_NOSYSTEM=1 \
-        CI_FAKE="$1/fake" CI_FAKE_MODE=ok CI_FAKE_SHA="$(sed -n 1p "$1/repo/.ci-out/src" 2>/dev/null)" CI_FAKE_BARE="$1/forge.git" \
+        CI_FAKE="$1/fake" CI_FAKE_MODE=ok CI_FAKE_BARE="$1/forge.git" \
         RELEASE_TOKEN="$(printf 'tok-%s' example)" SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$RS_BASE" RUN_NUMBER=3 \
         bash "$S" release "$1/repo" > "$1/release.log" 2>&1 )
 }
@@ -545,7 +564,7 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
     pv=""; [ "$mode" = vc_published ] && pv=6
     fm=ok; [ "$mode" = vc_listfail ] && fm=pub_fail
     ( cd "$R" && env PATH="$D/bin:$PATH" HOME="$D/home" TMPDIR="$D/tmp" GIT_CONFIG_GLOBAL="$R/gitconfig" GIT_CONFIG_NOSYSTEM=1 \
-        CI_FAKE="$R/fake" CI_FAKE_MODE="$fm" CI_FAKE_SHA="$VB" CI_FAKE_BARE="$R/forge.git" CI_FAKE_PUBVC="$pv" \
+        CI_FAKE="$R/fake" CI_FAKE_MODE="$fm" CI_FAKE_BARE="$R/forge.git" CI_FAKE_PUBVC="$pv" \
         RELEASE_TOKEN="$(printf 'tok-%s' example)" SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$VB" RUN_NUMBER=5 \
         bash "$S" release "$R/work" > "$R/log" 2>&1 )
     rc=$?
