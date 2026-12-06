@@ -108,13 +108,15 @@ printf '[url "%s"]\n\tinsteadOf = %s/o/r.git\n' "$BARE" "$FORGE" > "$D/gitconfig
 # tag and target, the request bodies post.json / patch.json, the asset's name),
 # every call as "METHOD URL-path" in $CI_FAKE/calls; a call whose arguments
 # hold the token is noted as TOKEN-IN-ARGV. The asset is public at
-# /o/r/releases/download/TAG/NAME once the release is published. The release is what the bodies ask for (a draft only
+# /o/r/releases/download/TAG/NAME once the release is published. An API call
+# without the token's header (-H, or -H @file as module-ci.sh sends it) is
+# refused (401); every call is noted with its auth in $CI_FAKE/auth. The release is what the bodies ask for (a draft only
 # when the POST says so; the publish PATCH sets draft and target_commitish) and
 # its tag exists once it is published, at the commit its target names in
 # CI_FAKE_BARE. CI_FAKE_MODE: a scenario name above
 cat > "$D/bin/curl" <<'EOF'
 #!/bin/sh
-F=$CI_FAKE; m=GET; o=""; w=""; fa=""; u=""; d=""
+F=$CI_FAKE; m=GET; o=""; w=""; fa=""; u=""; d=""; au=no
 for a in "$@"; do case "$a" in *tok-example*) echo TOKEN-IN-ARGV >> "$F/calls" ;; esac; done
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -123,7 +125,10 @@ while [ $# -gt 0 ]; do
         -w) w=$2; shift ;;
         -F) fa=$2; shift ;;
         -d) d=$2; shift ;;
-        -H|--connect-timeout|--max-time|--retry) shift ;;
+        -H) case "$2" in @*) h=$(cat "${2#@}" 2>/dev/null) ;; *) h=$2 ;; esac
+            [ "$h" = "Authorization: token tok-example" ] && au=yes
+            shift ;;
+        --connect-timeout|--max-time|--retry) shift ;;
         -*) : ;;
         *) u=$1 ;;
     esac
@@ -131,6 +136,8 @@ while [ $# -gt 0 ]; do
 done
 p=${u#https://forge.example.invalid}
 echo "$m $p" >> "$F/calls"
+echo "$m $p auth=$au" >> "$F/auth"
+case "$p" in /api/*) if [ "$au" != yes ]; then [ -n "$w" ] && { printf 401; exit 0; }; exit 22; fi ;; esac
 out() { if [ -n "$o" ] && [ "$o" != /dev/null ]; then cat > "$o"; else cat; fi; }
 # jf KEY: KEY of the request body, empty when it has none
 jf() { printf '%s' "$d" | python3 -I -c 'import json, sys; v = json.load(sys.stdin).get(sys.argv[1]); print("" if v is None else v)' "$1"; }
@@ -207,6 +214,29 @@ case "$m $p" in
 esac
 EOF
 chmod 755 "$D/bin/curl"
+# git: the real one. A clone, fetch or push to the forge (its URL or origin)
+# must carry the token as http.extraHeader from the environment
+# (GIT_CONFIG_KEY_n / GIT_CONFIG_VALUE_n), else it is refused; noted in
+# $CI_FAKE/auth. A token in git's arguments is noted as TOKEN-IN-ARGV
+cat > "$D/bin/git" <<EOF
+#!/bin/sh
+[ -n "\${CI_FAKE:-}" ] || exec "$(command -v git)" "\$@"
+for a in "\$@"; do case "\$a" in *tok-example*) echo "git TOKEN-IN-ARGV" >> "\$CI_FAKE/calls" ;; esac; done
+net=""; for a in "\$@"; do case "\$a" in clone|fetch|push) net=\$a; break ;; esac; done
+case " \$* " in *" origin "*|*" $FORGE/"*) ;; *) net="" ;; esac
+if [ -n "\$net" ]; then
+    i=0; ok=no
+    while [ "\$i" -lt "\${GIT_CONFIG_COUNT:-0}" ]; do
+        eval "k=\\\${GIT_CONFIG_KEY_\$i-} v=\\\${GIT_CONFIG_VALUE_\$i-}"
+        [ "\$(printf '%s' "\$k" | tr A-Z a-z)" = http.extraheader ] && [ "\$v" = "Authorization: token tok-example" ] && ok=yes
+        i=\$((i + 1))
+    done
+    echo "git \$net auth=\$ok" >> "\$CI_FAKE/auth"
+    [ "\$ok" = yes ] || { echo "fatal: Authentication failed (example)" >&2; exit 128; }
+fi
+exec "$(command -v git)" "\$@"
+EOF
+chmod 755 "$D/bin/git"
 
 for mode in upload_fail patch_lost ok post_lost post_lost_two post_lost_nolist post_lost_none after_publish out_link; do
     R="$D/$mode"; O="$R/work/.ci-out"; mkdir -p "$R/work" "$R/fake"
@@ -234,7 +264,8 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
             mp=$(git --git-dir="$BARE" show main:module.prop | grep -E '^(version|versionCode|updateJson)=' | tr '\n' ' ')
             echo "ok: rc=$rc delete=$del token_in_argv=$tok draft=$(cat "$R/fake/draft" 2>/dev/null) main_moved=$([ "$head0" != "$head1" ] && echo yes || echo no)"
             echo "ok_update_json: $uj"
-            echo "ok_module_prop: ${mp% }" ;;
+            echo "ok_module_prop: ${mp% }"
+            echo "ok_auth: api_noauth=$(grep -c '^[A-Z]* /api/.* auth=no$' "$R/fake/auth") anon_auth=$(grep -c '^GET /o/r/releases/download/.* auth=yes$' "$R/fake/auth") git=$(grep -c '^git [a-z]* auth=yes$' "$R/fake/auth") git_noauth=$(grep -c '^git [a-z]* auth=no$' "$R/fake/auth")" ;;
         after_publish) echo "$mode: rc=$rc delete=$del draft_gets=$(grep -c '^GET /api/v1/repos/o/r/releases/7$' "$R/fake/calls") token_in_argv=$tok" ;;
         out_link) echo "$mode: rc=$rc calls=$(cat "$R/fake/calls" 2>/dev/null | grep -c .)" ;;
         post_lost*) echo "$mode: rc=$rc deleted=$(sed -n 's#^DELETE /api/v1/repos/o/r##p' "$R/fake/calls" | tr '\n' ' ')posts=$(grep -c '^POST /api/v1/repos/o/r/releases$' "$R/fake/calls") token_in_argv=$tok" ;;
