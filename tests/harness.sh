@@ -300,7 +300,7 @@ if want zipslip; then
         python3 -I - "$WGS_DL/evil.zip" "$RUN/inner.conf" <<'EOF'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w") as z:
-    z.write(sys.argv[2], "../../../../escaped.conf")
+    z.write(sys.argv[2], "../../../escaped.conf")
     z.write(sys.argv[2], "a/../../../../mid.conf")
 EOF
         ctl import evil.zip >/dev/null 2>&1
