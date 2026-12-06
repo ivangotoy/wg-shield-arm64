@@ -57,6 +57,10 @@ Google Pay with the tunnel on (opt-in), bounded host-name lookups, speed test fi
 * **README, Help and the WebUI: every reason for *Error* is named** - the lists of why a tunnel cannot be built left out an IPv6 server address while the network has no IPv6 or IPv6 is off on the phone (`endpoint_needs_ipv6`, direct connection unless *Kill switch on error* is on), and some also a file that is no longer valid, a missing `wg` / `awg` tool, a kernel without WireGuard and an AmneziaWG tunnel on a kernel without AmneziaWG. The README's *States* table, Help's states table and *Kill switch on error* text, and the setting's text in the WebUI now name them all
 * **WebUI: Copy report says "Report copied" only when it was copied** - in a WebView without the clipboard API, the page said *Report copied* whenever the copy did not throw, also when it reported failure. It now says *Copy failed - select the text by hand* then, as Help's COPY buttons already do
 
+### Fork fixes after 2.10-ci16
+
+* **Pause lasts the minutes asked for, also when the module was busy** - `ctl.sh pause <minutes>` (and *Pause* in the WebUI) kept the minutes in a variable that the wait for the watchdog's lock reused: when another command had just taken the lock and not yet written its process id, the pause was set from a file time instead and the tunnel stayed paused (direct connection) far longer than asked. The lock no longer touches the caller's variables
+
 ---
 
 ## 2.9.4

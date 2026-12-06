@@ -2610,6 +2610,24 @@ if want pause_zero; then
     ctl down >/dev/null
 fi
 
+if want pause_lock_wait; then
+    echo "pause_lock_wait: pause minutes kept while ctl waits for a lock that has no pid yet"
+    reset_state
+    conf "$WGS_DL/wg-PW-1.conf" 203.0.113.109:51820
+    ctl import wg-PW-1.conf >/dev/null
+    ctl up wg-PW-1 >/dev/null
+    # another process has just made the lock and not written its pid yet;
+    # it lets go 1.5 s later
+    mkdir "$STATE/lock"
+    ( sleep 1.5; rm -rf "$STATE/lock" ) & c=$!
+    out=$(ctl pause 5 2>&1)
+    wait "$c"
+    l=$(st pause_left)
+    check "pause 5 after a wait for the lock: paused for 5 minutes" "1 paused 1" "$(echo "$out" | grep -c '^ok=1') $(st state) $([ "$l" -gt 240 ] 2>/dev/null && [ "$l" -le 300 ] && echo 1 || echo 0)"
+    ctl resume >/dev/null
+    ctl down >/dev/null
+fi
+
 if want poll_sibling_text; then
     echo "poll_sibling_text: other modules' values, a tunnel file name and the backup's date stay on their own line (mksh's echo reads backslashes)"
     reset_state
