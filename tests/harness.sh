@@ -2933,6 +2933,33 @@ EOF
     rm -rf "$RUN/mvfail" "$WGS_SYSNET/wgs0"
 fi
 
+if want pingable_import; then
+    echo "pingable_import: a tunnel imported again counts as never answered a ping"
+    reset_state
+    conf "$WGS_DL/wg-PI-1.conf" 203.0.113.151:51820
+    ctl import wg-PI-1.conf >/dev/null
+    date +%s > "$STATE/fake_hs"
+    ctl up wg-PI-1 >/dev/null
+    mkdir -p "$RUN/pi" "$WGS_SYSNET/wgs0"
+    printf '#!/bin/sh\nexit 0\n' > "$RUN/pi/ping-ok"; chmod 755 "$RUN/pi/ping-ok"
+    cat > "$RUN/pi/lc.sh" <<'EOF'
+. "$WGS_MODDIR/sh/common.sh"; . "$WGS_MODDIR/sh/tunnels.sh"; . "$WGS_MODDIR/sh/net.sh"
+settings_load; live_check
+EOF
+    rm -f "$STATE/live_probe_at"; WGS_PING="$RUN/pi/ping-ok" $TSH "$RUN/pi/lc.sh" >/dev/null 2>&1
+    check "the first server answered a ping" 1 "$(grep -cxF wg-PI-1 "$STATE/pingable")"
+    # the same name on another server, which drops pings (handshakes and traffic work)
+    conf "$WGS_DL/wg-PI-1.conf" 203.0.113.152:51820
+    ctl import wg-PI-1.conf >/dev/null
+    date +%s > "$STATE/fake_hs"
+    ctl status >/dev/null
+    for i in 1 2; do rm -f "$STATE/live_probe_at"; $TSH "$RUN/pi/lc.sh" >/dev/null 2>&1; done
+    ctl status >/dev/null
+    check "no ping answer from the new server: the handshake decides, state up" "up " "$(st state) $(st recover)"
+    rm -rf "$RUN/pi" "$WGS_SYSNET/wgs0"
+    ctl down >/dev/null
+fi
+
 if want speedmerge; then
     echo "speedmerge: speed test results of an address keep its other tunnels; the test lock"
     reset_state

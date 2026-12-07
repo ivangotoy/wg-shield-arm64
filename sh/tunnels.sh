@@ -397,6 +397,12 @@ tun_import_one() {
     ( umask 077; cp -f "$src" "$dst.tmp.$$" ) && chmod 600 "$dst.tmp.$$" && mv -f "$dst.tmp.$$" "$dst" || { rm -f "$dst.tmp.$$"; printf '%s\n' "skipped=$base reason=cannot-write"; return 1; }
     # a speed test result of another server address is not this tunnel's (sh/speed.sh)
     if command -v test_moved >/dev/null 2>&1; then test_moved "$name" "$T_EPIP"; fi
+    # "answered a ping" (sh/recover.sh tun_pingable) was the old file's server:
+    # the new one has to answer once itself before no answer counts as dead
+    if grep -qxF -e "$name" "$STATE/pingable" 2>/dev/null; then
+        grep -vxF -e "$name" "$STATE/pingable" > "$STATE/pingable.tmp.$$"
+        mv -f "$STATE/pingable.tmp.$$" "$STATE/pingable" || rm -f "$STATE/pingable.tmp.$$"
+    fi
     echo "$what=$name endpoint=$T_EP type=$T_TYPE${T_WARN:+ notes=$(echo "$T_WARN" | tr ' ' ';')}"
     wlog INFO "tunnel $name $what (endpoint $T_EP, $T_TYPE)${T_WARN:+ - notes: $T_WARN}"
     return 0
