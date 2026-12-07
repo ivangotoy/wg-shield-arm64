@@ -68,6 +68,10 @@ Google Pay with the tunnel on (opt-in), bounded host-name lookups, speed test fi
 * **The hotel / airport login page opens in a second user or second space too** - Android opens the captive portal login in the user in front, with that user's own uid, and `pm` lists the app's uid of every user. Only the first one (the main user's) got rule 5014, so with the kill switch on the login page of a second user stayed in the tunnel and could not load. Every user's uid of the login app now gets the rule
 * **Google Pay around the tunnel works in a second user or second space too** - Play services of each user runs with its own uid, and rule 5015 was made only for the main user's: Google Pay of another user went through the tunnel and could be refused. Rule 5015 is now made for Play services' uid in every user it is installed in
 
+### Fork fixes after 2.10-ci18
+
+* **A tunnel imported again must answer a ping itself, also when the check runs before it is loaded** - importing the tunnel that is on under its name cleared its "answered a ping" mark, but the file is loaded only at the next check of the watchdog (up to 10 s later). A ping check in between still went through the old server, which answered, and marked the name again: the new server, if it drops pings, was taken for dead although it worked, restarted and, with the kill switch on, left blocking. A ping answer now counts only for the tunnel load it went through - not for a file imported again and not loaded yet, and not for a tunnel loaded while the ping ran (the WebUI's refresh can load it)
+
 ---
 
 ## 2.9.4

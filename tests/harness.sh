@@ -2983,6 +2983,56 @@ EOF
     ctl down >/dev/null
 fi
 
+if want pingable_reload; then
+    echo "pingable_reload: a ping answer counts only for the tunnel load it went through"
+    reset_state
+    conf "$WGS_DL/wg-PR-1.conf" 203.0.113.161:51820
+    ctl import wg-PR-1.conf >/dev/null
+    date +%s > "$STATE/fake_hs"
+    ctl up wg-PR-1 >/dev/null
+    mkdir -p "$RUN/pr" "$WGS_SYSNET/wgs0"
+    printf '#!/bin/sh\nexit 0\n' > "$RUN/pr/ping-ok"; chmod 755 "$RUN/pr/ping-ok"
+    cat > "$RUN/pr/prl.sh" <<'EOF'
+. "$WGS_MODDIR/sh/common.sh"; . "$WGS_MODDIR/sh/tunnels.sh"; . "$WGS_MODDIR/sh/net.sh"
+settings_load; live_check
+EOF
+    # prl [PING]: the watchdog's check once (default: the ping that never answers)
+    prl() { rm -f "$STATE/live_probe_at"; WGS_PING="${1:-$FAKES/ping}" $TSH "$RUN/pr/prl.sh" >/dev/null 2>&1; }
+    prl "$RUN/pr/ping-ok"
+    check "the first server answered a ping" 1 "$(grep -cxF wg-PR-1 "$STATE/pingable")"
+    # imported again on a server that drops pings; before a tick loads it,
+    # the watchdog's check pings through the old load, whose server answers
+    conf "$WGS_DL/wg-PR-1.conf" 203.0.113.162:51820
+    ctl import wg-PR-1.conf >/dev/null
+    prl "$RUN/pr/ping-ok"
+    check "the old server's answer does not mark the new file" 0 "$(grep -cxF wg-PR-1 "$STATE/pingable")"
+    date +%s > "$STATE/fake_hs"
+    ctl status >/dev/null
+    for i in 1 2; do prl; done
+    ctl status >/dev/null
+    check "no ping answer from the new server: the handshake decides, state up" "up " "$(st state) $(st recover)"
+    # a ping under way while a tick (the WebUI's poll) loads the file
+    # imported again: its answer is the load it left through
+    prl "$RUN/pr/ping-ok"
+    check "the loaded server's answer marks it" 1 "$(grep -cxF wg-PR-1 "$STATE/pingable")"
+    conf "$RUN/pr/wg-PR-1.conf" 203.0.113.163:51820
+    cat > "$RUN/pr/ping-reload" <<EOF
+#!/bin/sh
+WGS_PING="$FAKES/ping" $TSH "$MOD/ctl.sh" import "$RUN/pr/wg-PR-1.conf" >/dev/null 2>&1
+date +%s > "$STATE/fake_hs"
+WGS_PING="$FAKES/ping" $TSH "$MOD/ctl.sh" status >/dev/null 2>&1
+exit 0
+EOF
+    chmod 755 "$RUN/pr/ping-reload"
+    prl "$RUN/pr/ping-reload"
+    check "loaded again during the ping: its answer marks nothing, no sign of life for the new load" "0 no" "$(grep -cxF wg-PR-1 "$STATE/pingable") $([ -f "$STATE/alive_at" ] && echo yes || echo no)"
+    for i in 1 2; do prl; done
+    ctl status >/dev/null
+    check "no ping answer from that server either: state up" "up " "$(st state) $(st recover)"
+    rm -rf "$RUN/pr" "$WGS_SYSNET/wgs0"
+    ctl down >/dev/null
+fi
+
 if want gpay_users; then
     echo "gpay_users: rule 5015 for Play services' uid in every user pm lists"
     reset_state
