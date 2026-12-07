@@ -2983,6 +2983,38 @@ EOF
     ctl down >/dev/null
 fi
 
+if want gpay_users; then
+    echo "gpay_users: rule 5015 for Play services' uid in every user pm lists"
+    reset_state
+    # pm lists one uid per user (10*100000 + 10123 on a phone; the namespace
+    # maps uids up to 65536 only, so a made-up 60123 stands for it); ping
+    # names the payment server's address
+    mkdir -p "$RUN/gu"
+    printf '#!/bin/sh\necho "package:com.google.android.gms uid:10123,60123"\n' > "$RUN/gu/pm"
+    cat > "$RUN/gu/ping" <<'EOF'
+#!/bin/sh
+for a; do :; done
+[ "$a" = payments-pa.googleapis.com ] || exit 1
+echo "PING $a (192.0.2.30) from 10.2.0.2 wgs0: 56(84) bytes of data."
+exit 1
+EOF
+    chmod 755 "$RUN/gu/pm" "$RUN/gu/ping"
+    conf "$WGS_DL/wg-GU-1.conf" 203.0.113.102:51820
+    ctl import wg-GU-1.conf >/dev/null
+    date +%s > "$STATE/fake_hs"
+    WGS_PM="$RUN/gu/pm" WGS_PING="$RUN/gu/ping" ctl up wg-GU-1 >/dev/null
+    check "Play services' uids of both users" "10123 60123" "$(cat "$STATE/gpay_uid")"
+    check "a rule 5015 per user to the address" "1 1" "$(grep -c '5015 iif lo uidrange 10123-10123 to 192.0.2.30/32 ' "$STATE/rules.want") $(grep -c '5015 iif lo uidrange 60123-60123 to 192.0.2.30/32 ' "$STATE/rules.want")"
+    if [ "${WGS_UIDS:-}" = 1 ]; then
+        gu_dev() { ip route get 192.0.2.30 uid "$1" 2>&1 | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n1; }
+        check "the second user's Play services to the payment server: the Wi-Fi; another app: the tunnel" "wlan0 wgs0" "$(gu_dev 60123) $(gu_dev 60124)"
+    else
+        echo "  skip uid routes (no subuid range: unshare --map-auto failed)"
+    fi
+    WGS_PM="$RUN/gu/pm" WGS_PING="$RUN/gu/ping" ctl down >/dev/null
+    rm -rf "$RUN/gu"
+fi
+
 if want speedmerge; then
     echo "speedmerge: speed test results of an address keep its other tunnels; the test lock"
     reset_state

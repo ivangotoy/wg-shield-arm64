@@ -303,7 +303,9 @@ gpay_uid() {
     if { [ ! -f "$_f" ] || [ -n "$_o" ]; } && [ "$("$GETPROP" sys.boot_completed 2>/dev/null)" = 1 ]; then
         _p=$("$PM" list packages -U 2>/dev/null)
         if [ -n "$_p" ]; then
-            _u=$(echo "$_p" | awk -v p="package:$GPAY_PKG" '$1 == p { for (i = 2; i <= NF; i++) if ($i ~ /^uid:[0-9]/) { u = substr($i, 5); sub(/[^0-9].*/, "", u); print u; exit } }')
+            # every user's uid ("uid:10123,1010123"): Play services of a second
+            # user or second space asks the payment server as its own uid
+            _u=$(echo "$_p" | awk -v p="package:$GPAY_PKG" '$1 == p { for (i = 2; i <= NF; i++) if ($i ~ /^uid:[0-9]/) { u = substr($i, 5); sub(/[^0-9,].*/, "", u); gsub(/,+/, " ", u); sub(/^ +/, "", u); sub(/ +$/, "", u); print u; exit } }')
             echo "$_u" > "$_f.tmp.$$" && mv -f "$_f.tmp.$$" "$_f"
             [ ! -e "$_f.tmp.$$" ] || rm -f "$_f.tmp.$$"
             if [ -n "$_u" ]; then wlog INFO "Google Pay: Play services (uid $_u) reaches $GPAY_HOST around the tunnel"
@@ -387,11 +389,14 @@ gpay_rules() {
     # only the addresses seen in the last GPAY_KEEP s: gpay_refresh drops the
     # older ones from the file only when it looks up, and nothing is looked
     # up while the tunnel is not up or the screen is off (Battery)
-    GPAY_W=$(awk -v u="$_gu" -v t="$DEFN" -v s="$_g6" -v n="$(mono_now)" -v k="$GPAY_KEEP" '
+    # one rule per uid (gpay_uid: one per user Play services is in)
+    GPAY_W=$(awk -v ul="$_gu" -v t="$DEFN" -v s="$_g6" -v n="$(mono_now)" -v k="$GPAY_KEEP" '
+        BEGIN { nu = split(ul, U, " ") }
         NF != 3 || $3 < n - k { next }
-        $1 == 4 { print "-4 rule add pref 5015 iif lo uidrange " u "-" u " to " $2 "/32 lookup " t }
-        $1 == 6 && s == 1 { print "-6 rule add pref 5015 iif lo uidrange " u "-" u " to " $2 "/128 lookup " t }
-        $1 == 6 && s == 2 { print "-6 rule add pref 5015 iif lo uidrange " u "-" u " to " $2 "/128 unreachable" }' "$STATE/gpay" 2>/dev/null)
+        { for (i = 1; i <= nu; i++) { u = U[i]
+            if ($1 == 4) print "-4 rule add pref 5015 iif lo uidrange " u "-" u " to " $2 "/32 lookup " t
+            if ($1 == 6 && s == 1) print "-6 rule add pref 5015 iif lo uidrange " u "-" u " to " $2 "/128 lookup " t
+            if ($1 == 6 && s == 2) print "-6 rule add pref 5015 iif lo uidrange " u "-" u " to " $2 "/128 unreachable" } }' "$STATE/gpay" 2>/dev/null)
     unset _gu _g6
 }
 
