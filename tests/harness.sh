@@ -3029,6 +3029,23 @@ EOF
     for i in 1 2; do prl; done
     ctl status >/dev/null
     check "no ping answer from that server either: state up" "up " "$(st state) $(st recover)"
+    # no answer while the user switches to another tunnel: the missing
+    # answer was the old one's, the new tunnel is not taken for dead
+    conf "$WGS_DL/wg-PR-2.conf" 203.0.113.164:51820
+    ctl import wg-PR-2.conf >/dev/null
+    ctl down >/dev/null; date +%s > "$STATE/fake_hs"; ctl up wg-PR-1 >/dev/null
+    prl "$RUN/pr/ping-ok"
+    check "up and answering before the switch" "up 1" "$(st state) $(grep -cxF wg-PR-1 "$STATE/pingable")"
+    cat > "$RUN/pr/ping-switch" <<EOF
+#!/bin/sh
+date +%s > "$STATE/fake_hs"
+WGS_PING="$FAKES/ping" $TSH "$MOD/ctl.sh" up wg-PR-2 >/dev/null 2>&1
+exit 1
+EOF
+    chmod 755 "$RUN/pr/ping-switch"
+    prl "$RUN/pr/ping-switch"
+    ctl status >/dev/null
+    check "switched during a ping that got no answer: no 'no answer' for the new tunnel" "no up wg-PR-2 " "$([ -f "$STATE/dead_at" ] && echo yes || echo no) $(st state) $(st tunnel) $(st recover)"
     rm -rf "$RUN/pr" "$WGS_SYSNET/wgs0"
     ctl down >/dev/null
 fi
