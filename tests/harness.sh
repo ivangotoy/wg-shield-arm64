@@ -547,6 +547,29 @@ EOF
     ctl down >/dev/null
 fi
 
+if want exempt_users; then
+    echo "exempt_users: the login app's uid in every user pm lists gets rule 5014"
+    reset_state
+    # pm lists one uid per user the app is in, joined by "," (a second user's
+    # is 10*100000 + 10050 on a phone; the harness namespace maps uids up to
+    # 65536 only, so a made-up 60050 stands for it)
+    printf '#!/bin/sh\necho "package:com.android.captiveportallogin uid:10050,60050"\n' > "$FAKES/pm-mu"
+    chmod 755 "$FAKES/pm-mu"
+    conf "$WGS_DL/wg-EU-1.conf" 203.0.113.43:51820
+    ctl import wg-EU-1.conf >/dev/null
+    date +%s > "$STATE/fake_hs"
+    WGS_PM="$FAKES/pm-mu" ctl up wg-EU-1 >/dev/null
+    check "exempt uids: the login app in both users" "1073 10050 60050" "$(sed 's/ *$//' "$STATE/exempt_uids")"
+    check "a 5014 rule per user, both families" "2 2" "$(grep -c 'uidrange 10050-10050' "$STATE/rules.want") $(grep -c 'uidrange 60050-60050' "$STATE/rules.want")"
+    if [ "${WGS_UIDS:-}" = 1 ]; then
+        eu_dev() { ip route get 1.1.1.1 mark 0x10064 uid "$1" 2>&1 | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n1; }
+        check "the second user's login app stays on Wi-Fi, another app goes into the tunnel" "wlan0 wgs0" "$(eu_dev 60050) $(eu_dev 60051)"
+    else
+        echo "  skip uid routes (no subuid range: unshare --map-auto failed)"
+    fi
+    ctl down >/dev/null
+fi
+
 if want watchdog; then
     echo "watchdog: service.sh, ip monitor fast capture, restart"
     reset_state

@@ -65,6 +65,7 @@ Google Pay with the tunnel on (opt-in), bounded host-name lookups, speed test fi
 
 * **Deleting the tunnel a recovery switched away from keeps the kill switch** - with *Auto-switch* on, a recovery that had moved from tunnel A to tunnel B went back to A when nothing helped, also when A had been deleted meanwhile: the module turned to the missing tunnel, ended in *Error* (`tunnel_missing`) and, unless *Kill switch on error* was on, gave a direct connection. Deleting a tunnel now ends a recovery that started from it; the next one starts from the tunnel that is on
 * **A tunnel imported again must answer a ping itself before missing answers count** - the checks treat "no answer through the tunnel" as dead only for a tunnel that has answered a ping since boot (a server that drops pings is judged by its handshakes alone). That mark stayed with the name: a tunnel imported again on another server that drops pings was taken for dead although it worked, restarted and, with the kill switch on, left blocking until the next boot. Importing or restoring a tunnel now clears the mark
+* **The hotel / airport login page opens in a second user or second space too** - Android opens the captive portal login in the user in front, with that user's own uid, and `pm` lists the app's uid of every user. Only the first one (the main user's) got rule 5014, so with the kill switch on the login page of a second user stayed in the tunnel and could not load. Every user's uid of the login app now gets the rule
 
 ---
 

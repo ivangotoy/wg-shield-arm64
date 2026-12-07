@@ -237,7 +237,10 @@ exempt_uids() {
         # name, and its uid would get rule 5014 around the tunnel
         _p=$("$PM" list packages -U -s 2>/dev/null)
         if [ -n "$_p" ]; then
-            _u=$(echo "$_p" | grep -i captiveportal | sed -n 's/.*uid:\([0-9][0-9]*\).*/\1/p' | sort -un | tr '\n' ' ')
+            # pm lists the uid of every user the app is in ("uid:10050,1010050"):
+            # the login page opens in the user in front (a second user, a
+            # second space), as that user's uid
+            _u=$(echo "$_p" | grep -i captiveportal | sed -n 's/.*uid:\([0-9][0-9,]*\).*/\1/p' | tr ',' '\n' | grep . | sort -un | tr '\n' ' ')
             echo "$NETSTACK_UID $_u" > "$_f.tmp.$$" && mv -f "$_f.tmp.$$" "$_f"
             [ ! -e "$_f.tmp.$$" ] || rm -f "$_f.tmp.$$"
             wlog INFO "kept on their own network: Android's network check (uid $NETSTACK_UID)${_u:+, captive portal login (uid ${_u% })}"
