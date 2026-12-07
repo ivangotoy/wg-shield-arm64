@@ -61,6 +61,10 @@ Google Pay with the tunnel on (opt-in), bounded host-name lookups, speed test fi
 
 * **Pause lasts the minutes asked for, also when the module was busy** - `ctl.sh pause <minutes>` (and *Pause* in the WebUI) kept the minutes in a variable that the wait for the watchdog's lock reused: when another command had just taken the lock and not yet written its process id, the pause was set from a file time instead and the tunnel stayed paused (direct connection) far longer than asked. The lock no longer touches the caller's variables
 
+### Fork fixes after 2.10-ci17
+
+* **Deleting the tunnel a recovery switched away from keeps the kill switch** - with *Auto-switch* on, a recovery that had moved from tunnel A to tunnel B went back to A when nothing helped, also when A had been deleted meanwhile: the module turned to the missing tunnel, ended in *Error* (`tunnel_missing`) and, unless *Kill switch on error* was on, gave a direct connection. Deleting a tunnel now ends a recovery that started from it; the next one starts from the tunnel that is on
+
 ---
 
 ## 2.9.4

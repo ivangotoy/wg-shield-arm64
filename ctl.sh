@@ -281,6 +281,9 @@ case "$cmd" in
         if [ "$S_ACTIVE" = "$1" ]; then S_ACTIVE=""; fi
         [ "$S_LAST" = "$1" ] && S_LAST=""
         settings_save || fail "cannot write $CONF"
+        # a recovery that switched away from this tunnel would go back to it
+        # when nothing else helps (sh/recover.sh heal_next): it starts over
+        grep -qxF -e "orig=$1" "$STATE/heal" 2>/dev/null && rm -f "$STATE/heal"
         rm -f "$(tun_file "$1")"
         drop_key_copies
         fav_has "$1" && fav_del "$1"

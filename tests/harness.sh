@@ -440,6 +440,24 @@ if want heal; then
     check "failure notified once" 1 "$(grep -c 'notification: wg-NL-1 does not answer' "$WGS_DATA/logs/wg-shield.log")"
 fi
 
+if want heal_removed; then
+    echo "heal_removed: the tunnel a recovery switched away from is deleted"
+    reset_state
+    conf "$WGS_DL/wg-BG-1.conf" 203.0.113.21:51820
+    conf "$WGS_DL/wg-BG-3.conf" 203.0.113.22:51820
+    for n in wg-BG-1 wg-BG-3; do ctl import "$n.conf" >/dev/null; done
+    ctl set autoswitch 1 >/dev/null
+    date +%s > "$STATE/fake_hs"
+    ctl up wg-BG-1 >/dev/null
+    echo $(( $(date +%s) - 300 )) > "$STATE/fake_hs"
+    tick_until recover "switch wg-BG-3" 10; check "switched to the other tunnel" "switch wg-BG-3" "$(st recover)"
+    ctl remove wg-BG-1 >/dev/null
+    tick_until recover failed 14; ctl status >/dev/null
+    check "the deleted tunnel is not taken up again" wg-BG-3 "$(setting ACTIVE)"
+    check "state down, not an error" down "$(st state)"
+    check "kill switch still holds" wgs0 "$(route_of)"
+fi
+
 if want pause; then
     echo "pause: direct for a while, resume"
     reset_state
