@@ -147,6 +147,7 @@ done
 p=${u#https://forge.example.invalid}
 echo "$m $p" >> "$F/calls"
 echo "$m $p auth=$au" >> "$F/auth"
+out() { if [ -n "$o" ] && [ "$o" != /dev/null ]; then cat > "$o"; else cat; fi; }
 # err CODE: the forge's error reply, as curl hands it on
 err() {
     if [ -n "$w" ]; then printf '%s' "$1"; exit 0; fi
@@ -154,7 +155,6 @@ err() {
     printf '{"message": "example error %s"}\n' "$1" | out; exit 0
 }
 case "$p" in /api/*) [ "$au" = yes ] || err 401 ;; esac
-out() { if [ -n "$o" ] && [ "$o" != /dev/null ]; then cat > "$o"; else cat; fi; }
 # jf KEY: KEY of the request body, empty when it has none
 jf() { printf '%s' "$d" | python3 -I -c 'import json, sys; v = json.load(sys.stdin).get(sys.argv[1]); print("" if v is None else v)' "$1"; }
 A=/api/v1/repos/o/r
