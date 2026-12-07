@@ -1,6 +1,6 @@
 {
-  "version": "2.10-ci18",
-  "versionCode": 34,
-  "zipUrl": "https://git.digtvbg.com/ivangotoy/wg-shield-arm64/releases/download/v2.10-ci18/wg-shield-arm64-v2.10-ci18.zip",
-  "changelog": "https://git.digtvbg.com/ivangotoy/wg-shield-arm64/raw/commit/5630fd6445c8c73e42facb139eadae350747f256/CHANGELOG.md"
+  "version": "2.10-ci19",
+  "versionCode": 35,
+  "zipUrl": "https://git.digtvbg.com/ivangotoy/wg-shield-arm64/releases/download/v2.10-ci19/wg-shield-arm64-v2.10-ci19.zip",
+  "changelog": "https://git.digtvbg.com/ivangotoy/wg-shield-arm64/raw/commit/f25a3254444915552f972328469a90928abedfe9/CHANGELOG.md"
 }
