@@ -3105,6 +3105,31 @@ if want speedmerge; then
     reset_state
 fi
 
+if want speed_switch; then
+    echo "speed_switch: a tunnel switched on during a speed test is measured as the one that is on"
+    reset_state
+    conf "$WGS_DL/wg-SW-1.conf" 203.0.113.171:51820; conf "$WGS_DL/wg-SW-2.conf" 203.0.113.172:51820
+    ctl import wg-SW-1.conf >/dev/null; ctl import wg-SW-2.conf >/dev/null
+    mkdir -p "$RUN/sw"; date +%s > "$STATE/fake_test_hs"
+    # ping: through wgs0 it answers; the first one through wgt0 (wg-SW-1's
+    # address) switches wg-SW-2 on meanwhile, as the WebUI or the
+    # auto-switch can, and gets no answer
+    cat > "$RUN/sw/ping" <<EOF
+#!/bin/sh
+case " \$* " in *" -I wgs0 "*) echo "rtt min/avg/max/mdev = 1.0/7.0/9.0/1.0 ms"; exit 0 ;; esac
+if [ ! -f "$RUN/sw/switched" ]; then
+    : > "$RUN/sw/switched"; date +%s > "$STATE/fake_hs"
+    WGS_PING="$FAKES/ping" $TSH "$MOD/ctl.sh" up wg-SW-2 >/dev/null 2>&1
+fi
+exit 1
+EOF
+    chmod 755 "$RUN/sw/ping"
+    out=$(WGS_PING="$RUN/sw/ping" WGS_TEST_HS_MAX=2 ctl test SW 2>&1)
+    check "switched on during the test: its address measured through wgs0, not with its key on wgt0" "wg-SW-2 1 1" "$(st tunnel) $(echo "$out" | grep -c '^r=203.0.113.171|.*|wg-SW-1|no_answer$') $(echo "$out" | grep -c '^r=203.0.113.172||7|wg-SW-2|active$')"
+    rm -rf "$RUN/sw" "$STATE/fake_test_hs"
+    ctl down >/dev/null
+fi
+
 if want speedbusy; then
     echo "speedbusy: a host name not looked up because the watchdog's lock stayed busy is logged"
     reset_state

@@ -179,13 +179,6 @@ test_run() {
     settings_load; detect_net
     [ -n "$DEF" ] || { echo "ok=0"; echo "error=no network - connect to Wi-Fi or mobile data first"; return 1; }
     FAVLIST=$(fav_names)
-    # the tunnel that is on (its address, its key, does it carry traffic)
-    _sst=$(sed -n 's/^state=//p' "$STATE/status" 2>/dev/null)
-    _saa=""; _sak=""
-    if [ -n "$S_ACTIVE" ] && iface_exists; then
-        _saa=$(sed -n '3p' "$STATE/tunnel.info" 2>/dev/null)
-        _sak=$(tun_privkey "$(tun_file "$S_ACTIVE")")
-    fi
     # group the box's tunnels by address: "address name" lines
     _spairs=""; _scnt=0
     for _stn in $(tun_names); do
@@ -214,6 +207,16 @@ test_run() {
         _si=$((_si + 1))
         echo "$_sbox|$_si|$_stot|$_sa" > "$TEST_PROG"
         _snames=$(printf '%s' "$_spairs" | awk -v a="$_sa" '$1 == a { print $2 }')
+        # the tunnel that is on (its address, its key, does it carry
+        # traffic), read for every address: one switched on during the test
+        # (ctl.sh up, the auto-switch) is not loaded on wgt0 with its key
+        settings_load
+        _sst=$(sed -n 's/^state=//p' "$STATE/status" 2>/dev/null)
+        _saa=""; _sak=""
+        if [ -n "$S_ACTIVE" ] && iface_exists; then
+            _saa=$(sed -n '3p' "$STATE/tunnel.info" 2>/dev/null)
+            _sak=$(tun_privkey "$(tun_file "$S_ACTIVE")")
+        fi
         _slist=$(echo $_snames | tr ' ' ',')
         R_HS=""; R_PING=""
         case "$_sa" in
