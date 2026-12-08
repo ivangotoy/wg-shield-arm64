@@ -3843,6 +3843,33 @@ EOF2
     export WGS_GETPROP="$FAKES/getprop"; rm -rf "$WGS_SYSNET/wgs0" "$RUN/pcalls" "$RUN/screen" "$FAKES/getprop-scr"
 fi
 
+
+if want test_stale; then
+    echo "test_stale: what a killed speed test left is removed by the next tick, a running test is left alone"
+    reset_state
+    mkdir -p "$STATE"
+    # what a test leaves while it runs: its link, rules 4990/4991, table 51821, files, lock
+    ip link add wgt0 type veth 2>/dev/null; ip link set wgt0 up
+    ip rule add pref 4990 iif lo to 198.51.100.9/32 lookup 1028
+    ip -6 rule add pref 4990 iif lo to 2001:db8::9/128 lookup 1028
+    ip rule add pref 4991 iif lo oif wgt0 lookup 51821
+    ip route add default dev wgt0 table 51821
+    : > "$STATE/testconf.4242"; echo "QQ|1|2|198.51.100.9" > "$STATE/test.progress"
+    mkdir -p "$STATE/test.lock"; : > "$STATE/test.lock/pid"
+    left() { echo "$(ip link show wgt0 >/dev/null 2>&1 && echo link || echo -) $(ip rule | grep -c '^499[01]:') $(ip -6 rule | grep -c '^4990:') $(ip route show table 51821 | grep -c .) $(find "$STATE" -maxdepth 1 -name 'testconf.*' | grep -c .) $([ -e "$STATE/test.lock" ] && echo lock || echo -) $([ -e "$STATE/test.progress" ] && echo prog || echo -)"; }
+    ctl status >/dev/null
+    check "a test that has not written its pid yet: nothing touched" "link 2 1 1 1 lock prog" "$(left)"
+    sleep 30 & tester=$!
+    echo "$tester" > "$STATE/test.lock/pid"; ctl status >/dev/null
+    check "a test still running: nothing touched" "link 2 1 1 1 lock prog" "$(left)"
+    kill "$tester" 2>/dev/null; wait "$tester" 2>/dev/null
+    ctl status >/dev/null
+    check "the test killed: the next tick removes its link, rules, table, files and lock" "- 0 0 0 0 - -" "$(left)"
+    check "logged" 1 "$(grep -c 'speed test: a stopped test left its interface - removed' "$WGS_DATA/logs/wg-shield.log")"
+    ip link del wgt0 2>/dev/null; while ip rule del pref 4991 2>/dev/null; do :; done; while ip rule del pref 4990 2>/dev/null; do :; done
+    while ip -6 rule del pref 4990 2>/dev/null; do :; done; ip route flush table 51821 2>/dev/null; rm -rf "$STATE/test.lock" "$STATE/test.progress" "$STATE"/testconf.*
+fi
+
 echo
 echo "passed $PASS, failed $FAILN"
 [ "$FAILN" = 0 ]
