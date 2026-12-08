@@ -3727,6 +3727,40 @@ $(ctl $c 2>&1)"
     unset WGS_WG WGS_AWG
 fi
 
+if want delbackup_log; then
+    echo "delbackup_log: delbackup removes what the backup left and only that, log clear empties both log files"
+    reset_state
+    conf "$WGS_DL/wg-DB-1.conf" 203.0.113.95:51820
+    ctl import wg-DB-1.conf >/dev/null
+    out=$(ctl delbackup 2>&1)
+    check "no backup: delbackup fails" "0 no backup" "$(printf '%s\n' "$out" | sed -n 's/^ok=//p') $(printf '%s\n' "$out" | sed -n 's/^error=//p')"
+    ctl backup >/dev/null
+    # what an interrupted backup and 2.6-test1 left next to the zip
+    : > "$WGS_BACKUP_ROOT/.wg-shield-backup.zip.tmp"; : > "$WGS_BACKUP_ROOT/.wg-shield-backup.zip.tmp.list"
+    mkdir -p "$WGS_BACKUP_ROOT/backup"; : > "$WGS_BACKUP_ROOT/backup/wg-DB-1.conf"
+    check "before: the zip and the leftovers there" "yes yes yes" "$([ -f "$WGS_BACKUP_ROOT/wg-shield-backup.zip" ] && echo yes || echo no) $([ -f "$WGS_BACKUP_ROOT/.wg-shield-backup.zip.tmp" ] && echo yes || echo no) $([ -d "$WGS_BACKUP_ROOT/backup" ] && echo yes || echo no)"
+    check "delbackup" 1 "$(ctl delbackup | kv deleted)"
+    check "the backup folder is gone with all it held" no "$([ -e "$WGS_BACKUP_ROOT" ] && echo yes || echo no)"
+    check "backupinfo: no backup" 0 "$(ctl backupinfo | kv exists)"
+    # a file of the user's own in the folder: it stays, and the folder with it
+    ctl backup >/dev/null
+    echo mine > "$WGS_BACKUP_ROOT/notes.txt"
+    ctl delbackup >/dev/null
+    check "a file of the user's own stays, the zip goes" "mine no" "$(cat "$WGS_BACKUP_ROOT/notes.txt" 2>/dev/null) $([ -e "$WGS_BACKUP_ROOT/wg-shield-backup.zip" ] && echo yes || echo no)"
+    rm -rf "$WGS_BACKUP_ROOT"
+    # log: a line count, a bad count (40 lines), clear
+    lg="$WGS_DATA/logs/wg-shield.log"
+    i=0; while [ "$i" -lt 45 ]; do i=$((i + 1)); echo "2026-01-01 00:00:00 [INFO] filler $i" >> "$lg"; done
+    echo "2026-01-01 00:00:00 [INFO] older log" > "$lg.1"
+    check "log 3: the last 3 lines" 3 "$(ctl log 3 | grep -c .)"
+    check "log x: 40 lines" 40 "$(ctl log x | grep -c .)"
+    check "before clear: an older log file there" yes "$([ -f "$lg.1" ] && echo yes || echo no)"
+    check "log clear" 1 "$(ctl log clear | kv ok)"
+    check "after clear: the older log gone, one line left" "no 1" "$([ -e "$lg.1" ] && echo yes || echo no) $(grep -c . "$lg")"
+    check "the line left says the log was cleared" 1 "$(ctl log | grep -c '\[INFO\] log cleared$')"
+    rm -f "$WGS_DL/wg-DB-1.conf"
+fi
+
 echo
 echo "passed $PASS, failed $FAILN"
 [ "$FAILN" = 0 ]
