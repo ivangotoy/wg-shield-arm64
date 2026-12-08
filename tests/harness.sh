@@ -3870,6 +3870,24 @@ if want test_stale; then
     while ip -6 rule del pref 4990 2>/dev/null; do :; done; ip route flush table 51821 2>/dev/null; rm -rf "$STATE/test.lock" "$STATE/test.progress" "$STATE"/testconf.*
 fi
 
+
+if want heal_rank; then
+    echo "heal_rank: the auto-switch tries the same country by the last speed test, fastest first, then the others"
+    reset_state
+    i=0; for n in wg-HR-1 wg-HR-2 wg-HR-3 wg-HR-4 wg-HR-5 wg-NL-9; do i=$((i + 1)); conf "$WGS_DL/$n.conf" "203.0.113.21$i:51820"; ctl import "$n.conf" >/dev/null; done
+    # last test: HR-3 80 ms, HR-4 20 ms, HR-5 failed, NL-9 5 ms; HR-1 and HR-2 untested
+    now=$(date +%s)
+    printf '%s\n' "203.0.113.213|5|80|ok|$now|wg-HR-3" "203.0.113.214|5|20|ok|$now|wg-HR-4" "203.0.113.215|||no_handshake|$now|wg-HR-5" "203.0.113.216|5|5|ok|$now|wg-NL-9" > "$WGS_DATA/speedtest"
+    ctl set autoswitch 1 >/dev/null
+    date +%s > "$STATE/fake_hs"; ctl up wg-HR-1 >/dev/null
+    check "precondition: up" up "$(st state)"
+    echo $(( $(date +%s) - 300 )) > "$STATE/fake_hs"
+    tick_until recover failed 20
+    check "every tunnel tried, then the recovery gives up" failed "$(st recover)"
+    check "order: fastest, slower, untested, failed, then the other country" "wg-HR-4 wg-HR-3 wg-HR-2 wg-HR-5 wg-NL-9" "$(sed -n 's/.*recovery: switching to \([^ ]*\) .*/\1/p' "$WGS_DATA/logs/wg-shield.log" | tr '\n' ' ' | sed 's/ $//')"
+    ctl down >/dev/null; ctl set autoswitch 0 >/dev/null
+fi
+
 echo
 echo "passed $PASS, failed $FAILN"
 [ "$FAILN" = 0 ]
