@@ -206,6 +206,12 @@ process.on('exit', () => { if (!asyncDone) { console.log('  FAIL the openExt che
     const b = (els.banner || {}).innerHTML || '';
     check(`error banner, reason ${reason.split(':')[0]}: in words, the file's text escaped`, b.endsWith(want) && !b.includes('invalid_tunnel'));
   }
+  // the route's tunnel node of a down tunnel names the status reason: it
+  // handshakes but nothing answers through it (no_answer), no handshake, no network
+  for (const [reason, want] of [['no_answer', 'no answer'], ['no_handshake', 'no handshake'], ['no_network', 'no network']]) {
+    vm.runInContext('renderRoute', ctx)({ state: 'down', reason, killswitch: '1', tunnel: 'wg-X', endpoint: '203.0.113.1:51820' });
+    check(`route, down (${reason}): the tunnel node says "${want}"`, (els['rn-tun2'] || {}).textContent === want);
+  }
   // Import: the toast names the first skipped file and why (ctl prints
   // skipped=<file> reason=<why> per file, then the count skipped=N)
   {

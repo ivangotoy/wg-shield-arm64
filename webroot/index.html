@@ -703,7 +703,8 @@ function renderRoute(st) {
     case 'down':
       if (ks(st)) { set('rn-ph', 'on'); set('rn-tun', 'warn'); set('rn-net', 'off'); setL('rl-1', 'cut'); setL('rl-2', ''); }
       else { set('rn-ph', 'warn'); set('rn-tun', 'off'); set('rn-net', 'warn'); setL('rl-1', 'plain'); setL('rl-2', 'plain'); }
-      $('rn-tun2').textContent = 'no handshake'; break;
+      // handshakes but no answer through it, no handshake, or no network (status reason)
+      $('rn-tun2').textContent = st.reason === 'no_answer' ? 'no answer' : st.reason === 'no_network' ? 'no network' : 'no handshake'; break;
     case 'paused': case 'error': case 'off':
       set('rn-ph', st.state === 'off' ? '' : 'warn'); set('rn-tun', 'off'); set('rn-net', st.state === 'off' ? '' : 'warn');
       setL('rl-1', 'plain'); setL('rl-2', 'plain');
