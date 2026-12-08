@@ -52,6 +52,7 @@
 #                 then merges an older commit of main: two merge bases, the
 #                 release stops before any forge call
 #   vc_*          the versionCode against the last released one (see there)
+#   notes_*       the release body's changelog section (see there)
 #   build         (with TREE, a module source tree) the build step's own
 #                 part (build-user) with TREE's module-ci.conf: what the
 #                 module zip holds at its top level
@@ -165,6 +166,16 @@ case "$m $p" in
         # a published release without the line; page 2 a published release naming
         # CI_FAKE_PUBVC, its body with CRLF line ends; page 3 empty
         [ "$CI_FAKE_MODE" = pub_fail ] && err 500
+        # pub_notes: page 1 a published release naming versionCode 5 whose body
+        # goes on, after a blank line, with changelog text holding a line
+        # "versionCode 9999" (LF and CRLF line ends); page 2 empty
+        if [ "$CI_FAKE_MODE" = pub_notes ]; then
+            case "$p" in
+                *"&page=1") printf '%s\n' '[{"id": 24, "draft": false, "body": "Built by module-release #4.\nversionCode 5\nsha256 0\n\n### Fork fixes after 1.0-ci3\n\n* a fix\nversionCode 9999"}, {"id": 25, "draft": false, "body": "Built by module-release #3.\r\nversionCode 4\r\nsha256 0\r\n\r\nversionCode 9998\r\n"}]' ;;
+                *) echo '[]' ;;
+            esac
+            exit 0
+        fi
         [ -n "${CI_FAKE_PUBVC:-}" ] || { echo '[]'; exit 0; }
         case "$p" in
             *"&page=1") printf '%s\n' '[{"id": 20, "draft": false, "body": "Built by module-release #1.\nversionCode 4\nsha256 0"}, {"id": 21, "draft": true, "body": "versionCode 999"}, {"id": 22, "draft": false, "body": "no number here"}]' ;;
@@ -464,9 +475,31 @@ echo "up_moved_base: build_rc=$brc bases=$(git -C "$R/repo" merge-base --all FET
 #   vc_badjson    update.json is not JSON: stopped, nothing posted
 #   vc_badvc      update.json names "7" as a string: stopped, nothing posted
 #   vc_listfail   the release list cannot be read: stopped, nothing posted
-for mode in vc_ok vc_lowered vc_published vc_nojson vc_nokey vc_badjson vc_badvc vc_listfail; do
+#   vc_notes      update.json 5, published bodies name versionCode 5 and 4 in
+#                 their first paragraph and 9999 / 9998 in changelog text after
+#                 a blank line: 6, the changelog text does not count
+# notes_*: the release body's changelog section (CHANGELOG_PATH=CHANGELOG.md),
+# update.json naming the last release 1.0-ci4. Prints the run's exit code, and
+# of the body: its header lines' versionCode lines, whether it holds the
+# section and the sections around it
+#   notes_ok      CHANGELOG.md has "### Fork fixes after 1.0-ci4" (with
+#                 backticks, $, quotes and a "versionCode 9999" line) between
+#                 an older fork section and a "---" line: that section only
+#   notes_none    no section after 1.0-ci4: the body is the header alone
+#   notes_real    (with TREE) TREE's CHANGELOG.md, update.json naming the
+#                 version of its newest "Fork fixes after" heading: that section
+for mode in vc_ok vc_lowered vc_published vc_nojson vc_nokey vc_badjson vc_badvc vc_listfail vc_notes notes_ok notes_none notes_real; do
+    [ "$mode" = notes_real ] && [ -z "$TREE" ] && continue
     R="$D/$mode"; mkdir -p "$R/seed/.forgejo" "$R/work/.ci-out" "$R/fake"
-    printf '%s\n' ZIP_PREFIX=demo VERSION_CODE_FLOOR=1 VERSION_CODE_OFFSET=1 UPDATE_JSON_PATH=update.json SYNC_ROOT_PROP=module.prop 'build() { :; }' > "$R/seed/.forgejo/module-ci.conf"
+    printf '%s\n' ZIP_PREFIX=demo VERSION_CODE_FLOOR=1 VERSION_CODE_OFFSET=1 UPDATE_JSON_PATH=update.json SYNC_ROOT_PROP=module.prop CHANGELOG_PATH=CHANGELOG.md 'build() { :; }' > "$R/seed/.forgejo/module-ci.conf"
+    nv=1.0-ci4
+    # shellcheck disable=SC2016 # the changelog text as written: $HOME and backticks stay
+    case "$mode" in
+        notes_ok|vc_*) printf '%s\n' '# Changelog' '' '## 1.0' '' '* upstream text' '' '### Fork fixes after 1.0-ci3' '' '* an older fix' '' '### Fork fixes after 1.0-ci4' '' '* **A `ctl.sh` fix** - "quoted" and $HOME stay as they are' 'versionCode 9999' '' '---' '' '## 0.9' '' '* oldest' > "$R/seed/CHANGELOG.md" ;;
+        notes_none) printf '%s\n' '# Changelog' '' '### Fork fixes after 1.0-ci3' '' '* an older fix' > "$R/seed/CHANGELOG.md" ;;
+        notes_real) cp "$TREE/CHANGELOG.md" "$R/seed/CHANGELOG.md"
+            nv=$(sed '/^---/,$d' "$TREE/CHANGELOG.md" | sed -n 's/^### Fork fixes after //p' | tail -n 1) ;;
+    esac
     vc=5; [ "$mode" = vc_lowered ] && vc=3
     printf '%s\n' id=demo name=Demo version=1.0-ci4 "versionCode=$vc" "updateJson=$FORGE/o/r/raw/branch/main/update.json" > "$R/seed/module.prop"
     case "$mode" in
@@ -474,7 +507,7 @@ for mode in vc_ok vc_lowered vc_published vc_nojson vc_nokey vc_badjson vc_badvc
         vc_nokey) printf '{}\n' > "$R/seed/update.json" ;;
         vc_badjson) printf 'version 1.0-ci4\n' > "$R/seed/update.json" ;;
         vc_badvc) printf '{"version": "1.0-ci4", "versionCode": "7"}\n' > "$R/seed/update.json" ;;
-        *) printf '{"version": "1.0-ci4", "versionCode": 5}\n' > "$R/seed/update.json" ;;
+        *) printf '{"version": "%s", "versionCode": 5}\n' "$nv" > "$R/seed/update.json" ;;
     esac
     git -C "$R/seed" init -q -b main; git -C "$R/seed" add -A; gu "$R/seed" commit -q -m seed
     git init -q --bare -b main "$R/forge.git"; git -C "$R/seed" push -q "$R/forge.git" main
@@ -485,7 +518,7 @@ for mode in vc_ok vc_lowered vc_published vc_nojson vc_nokey vc_badjson vc_badvc
 with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
     z.write(sys.argv[2], "module.prop")' "$R/work/.ci-out/module.zip" "$R/seed/module.prop"
     pv=""; [ "$mode" = vc_published ] && pv=6
-    fm=ok; [ "$mode" = vc_listfail ] && fm=pub_fail
+    fm=ok; [ "$mode" = vc_listfail ] && fm=pub_fail; [ "$mode" = vc_notes ] && fm=pub_notes
     ( cd "$R" && env PATH="$D/bin:$PATH" HOME="$D/home" TMPDIR="$D/tmp" GIT_CONFIG_GLOBAL="$R/gitconfig" GIT_CONFIG_NOSYSTEM=1 \
         CI_FAKE="$R/fake" CI_FAKE_MODE="$fm" CI_FAKE_BARE="$R/forge.git" CI_FAKE_PUBVC="$pv" \
         RELEASE_TOKEN="$(printf 'tok-%s' example)" SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$VB" RUN_NUMBER=5 \
@@ -494,7 +527,20 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
     uj=$(git --git-dir="$R/forge.git" show main:update.json 2>/dev/null | python3 -I -c 'import json, sys
 try: print(json.load(sys.stdin).get("versionCode"))
 except Exception: print("-")')
-    echo "$mode: rc=$rc posts=$(cat "$R/fake/calls" 2>/dev/null | grep -c '^POST /api/v1/repos/o/r/releases$') update_json_vc=$uj zip_vc=$(unzip -p "$R/fake/asset" module.prop 2>/dev/null | sed -n 's/^versionCode=//p')"
+    case "$mode" in
+        notes_*)
+            # the body as posted: header (first paragraph) versionCode lines, the
+            # section asked for, the sections around it
+            nb=$(python3 -I -c 'import json, sys
+b = json.load(open(sys.argv[1]))["body"]; head, _, rest = b.partition("\n\n")
+vc = ",".join(l.split()[1] for l in head.splitlines() if l.startswith("versionCode "))
+want = "### Fork fixes after " + sys.argv[2]
+sec = [s for s in rest.split("\n\n") if s]
+print("header_vc=%s section=%s first=%s older=%s other=%s chars=%d" % (vc, "yes" if rest.startswith(want + "\n") else "no" if not rest else "other",
+    "yes" if sys.argv[3] and sys.argv[3] in rest else "no", "yes" if "an older fix" in rest else "no", "yes" if ("## 0.9" in rest or "---" in rest or "upstream text" in rest or "## 2.9.4" in rest) else "no", len(rest)))' "$R/fake/post.json" "$nv" "$(sed -n "/^### Fork fixes after $nv\$/,/^\* /p" "$R/seed/CHANGELOG.md" | tail -n 1)" 2>&1)
+            echo "$mode: rc=$rc $nb" ;;
+        *) echo "$mode: rc=$rc posts=$(cat "$R/fake/calls" 2>/dev/null | grep -c '^POST /api/v1/repos/o/r/releases$') update_json_vc=$uj zip_vc=$(unzip -p "$R/fake/asset" module.prop 2>/dev/null | sed -n 's/^versionCode=//p')" ;;
+    esac
 done
 
 if [ -n "$TREE" ]; then

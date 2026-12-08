@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generic KernelSU module release pipeline (identical in every module repo).
+# Generic KernelSU module release pipeline (each module repo keeps its own copy).
 #
 #   module-ci.sh build <workdir>    no forge token: check that main holds upstream,
 #                                   build the zip (as an unprivileged user)
@@ -25,7 +25,8 @@
 #   SYNC_ROOT_PROP                  fork-owned module.prop in main kept at the released version
 #                                   (with an upstream, the release is named after upstream's
 #                                   version, not after this file's last release)
-#   CHANGELOG_PATH                  changelog file in the tree ("" = none)
+#   CHANGELOG_PATH                  changelog file in the tree ("" = none); its section headed
+#                                   "... after <last released version>" goes into the release body
 #   build()                         runs in the tree, leaves the module zip at "$OUT/module.zip"
 #   prebuilt()                      instead of build: puts an upstream release zip at
 #                                   "$OUT/module.zip" and a one-line source note in "$OUT/upstream-desc"
@@ -158,7 +159,8 @@ git_auth() {
 # last_vc - the highest versionCode released so far: main's UPDATE_JSON_PATH (none = 0, an
 # object without versionCode = 0, anything else that is not a whole number fails) and the
 # "versionCode N" line this script writes into every release body (published releases, all
-# pages; a list that cannot be read fails). Runs in the release clone.
+# pages; a list that cannot be read fails), read only in the body's first paragraph: the
+# lines this script writes, not the changelog text after them. Runs in the release clone.
 last_vc() {
     local m=0 p page r
     if git cat-file -e "HEAD:$UPDATE_JSON_PATH" 2>/dev/null; then
@@ -175,12 +177,32 @@ print(v)')" || { log "$UPDATE_JSON_PATH on main: unreadable"; return 1; }
         r="$(printf '%s' "$page" | python3 -I -c 'import json,re,sys
 l=json.load(sys.stdin)
 if not isinstance(l,list): sys.exit("not a list")
-v=[int(x) for r in l if isinstance(r,dict) and r.get("draft") is False for x in re.findall(r"(?m)^versionCode ([0-9]+)\r?$", r.get("body") or "")]
+v=[int(x) for r in l if isinstance(r,dict) and r.get("draft") is False for x in re.findall(r"(?m)^versionCode ([0-9]+)\r?$", re.split(r"\r?\n[ \t]*\r?\n", r.get("body") or "", maxsplit=1)[0])]
 print(len(l), max(v, default=0))')" || { log "release list page $p: unreadable"; return 1; }
         [ "${r#* }" -le "$m" ] || m="${r#* }"
         if [ "${r% *}" = 0 ]; then printf '%s\n' "$m"; return 0; fi
     done
     log "release list: more than 100 pages"; return 1
+}
+# notes - the section of CHANGELOG_PATH at SRC_SHA headed "... after <V>", V the version
+# main's UPDATE_JSON_PATH names (the last release), up to the next heading or "---" and
+# at most 60000 characters; nothing when there is no such section or it cannot be read
+notes() {
+    local prev
+    [ -n "$CHANGELOG_PATH" ] || return 0
+    prev="$(git show "HEAD:$UPDATE_JSON_PATH" 2>/dev/null | python3 -I -c 'import json,sys
+d=json.load(sys.stdin); v=d.get("version") if isinstance(d,dict) else None
+print(v if isinstance(v,str) else "")')" || return 0
+    [ -n "$prev" ] || return 0
+    git show "$SRC_SHA:$CHANGELOG_PATH" 2>/dev/null | python3 -I -c 'import re,sys
+want=re.compile(r"#{2,6} .* after "+re.escape(sys.argv[1])+r"[ \t]*")
+out=None
+for line in sys.stdin.read().splitlines():
+    if out is None:
+        if want.fullmatch(line): out=[line]
+    elif re.match(r"#{1,6} |---[ \t]*$", line): break
+    else: out.append(line)
+if out: print("\n".join(out).strip()[:60000])' "$prev"
 }
 
 REL="$(pwd)/rel"
@@ -327,6 +349,9 @@ trap cleanup EXIT
 [ "$(http_code "/tags/$TAG")" = 404 ] || die "tag $TAG exists (or the check failed)"
 BODY="$(printf 'Built by module-release #%s from %s (%s).\nversionCode %s\nsha256 %s  %s\nupdateJson %s' \
     "$RUN_NUMBER" "${SRC_SHA:0:12}" "${DESC:-fork main}" "$VC" "$ZIP_SHA" "$ZIP_NAME" "$UPDATE_URL")"
+# this release's changelog section after a blank line (last_vc reads only the lines above it)
+NOTES="$(notes)" || NOTES=""
+[ -z "$NOTES" ] || BODY="$BODY"$'\n\n'"$NOTES"
 REQ="$(python3 -I -c 'import json,sys;print(json.dumps({"tag_name":sys.argv[1],"target_commitish":"main","name":sys.argv[2],"body":sys.argv[3],"draft":True}))' "$TAG" "$ZIP_PREFIX $VERSION" "$BODY")"
 POST_SENT=1
 RELEASE_ID="$(api POST /releases -H 'Content-Type: application/json' -d "$REQ" | jget id)"

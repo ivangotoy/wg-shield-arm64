@@ -86,6 +86,7 @@ Google Pay with the tunnel on (opt-in), bounded host-name lookups, speed test fi
 
 * **WebUI: the error banner says in words that a tunnel file is no longer valid** - for a tunnel whose file fails the checks when it is loaded, the banner showed the status key itself (*Error - direct connection: invalid_tunnel: Endpoint has no host*). It now says *the tunnel file is invalid:* followed by what is wrong
 * **WebUI: an import that skips a file says which and why** - the message after an import said only how many files were skipped and "see Log". It now names the first skipped file and the reason (a bad endpoint, a key that is not a real key, ...) and stays up 8 s; when more were skipped, the Log still lists them all
+* **Release pipeline: the release page says what changed** - a release's text held only the build lines (versionCode, sha256, update link). It now also carries the CHANGELOG section written since the last release (*Fork fixes after* that version). A `versionCode` line in that text cannot raise the next release's versionCode: only the build lines above it are read for that
 
 ---
 
