@@ -109,7 +109,8 @@ printf '[url "%s"]\n\tinsteadOf = %s/o/r.git\n' "$BARE" "$FORGE" > "$D/gitconfig
 # curl: the forge. State in $CI_FAKE (draft, the uploaded asset, the release's
 # tag and target, the request bodies post.json / patch.json, the asset's name),
 # every call as "METHOD URL-path" in $CI_FAKE/calls; a call whose arguments
-# hold the token is noted as TOKEN-IN-ARGV. The asset is public at
+# hold the token is noted as TOKEN-IN-ARGV, one that has RELEASE_TOKEN in its
+# environment as a line in $CI_FAKE/env. The asset is public at
 # /o/r/releases/download/TAG/NAME once the release is published. An API call
 # without the token's header (-H, or -H @file as module-ci.sh sends it) is
 # refused (401); every call is noted with its auth in $CI_FAKE/auth. A release
@@ -124,6 +125,7 @@ cat > "$D/bin/curl" <<'EOF'
 #!/bin/sh
 F=$CI_FAKE; m=GET; o=""; w=""; fa=""; u=""; d=""; au=no; fail=0; ct=""
 for a in "$@"; do case "$a" in *tok-example*) echo TOKEN-IN-ARGV >> "$F/calls" ;; esac; done
+[ -n "${RELEASE_TOKEN+x}" ] && echo "curl RELEASE_TOKEN" >> "$F/env"
 while [ $# -gt 0 ]; do
     case "$1" in
         -X) m=$2; shift ;;
@@ -236,11 +238,13 @@ chmod 755 "$D/bin/curl"
 # git: the real one. A clone, fetch or push to the forge (its URL or origin)
 # must carry the token as http.extraHeader from the environment
 # (GIT_CONFIG_KEY_n / GIT_CONFIG_VALUE_n), else it is refused; noted in
-# $CI_FAKE/auth. A token in git's arguments is noted as TOKEN-IN-ARGV
+# $CI_FAKE/auth. A token in git's arguments is noted as TOKEN-IN-ARGV, a
+# RELEASE_TOKEN in its environment as a line in $CI_FAKE/env
 cat > "$D/bin/git" <<EOF
 #!/bin/sh
 [ -n "\${CI_FAKE:-}" ] || exec "$(command -v git)" "\$@"
 for a in "\$@"; do case "\$a" in *tok-example*) echo "git TOKEN-IN-ARGV" >> "\$CI_FAKE/calls" ;; esac; done
+[ -n "\${RELEASE_TOKEN+x}" ] && echo "git RELEASE_TOKEN" >> "\$CI_FAKE/env"
 net=""; for a in "\$@"; do case "\$a" in clone|fetch|push) net=\$a; break ;; esac; done
 case " \$* " in *" origin "*|*" $FORGE/"*) ;; *) net="" ;; esac
 if [ -n "\$net" ]; then
@@ -284,6 +288,7 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
             echo "ok: rc=$rc delete=$del token_in_argv=$tok draft=$(cat "$R/fake/draft" 2>/dev/null) main_moved=$([ "$head0" != "$head1" ] && echo yes || echo no)"
             echo "ok_update_json: $uj"
             echo "ok_module_prop: ${mp% }"
+            echo "ok_env: token_in_env=$(cat "$R/fake/env" 2>/dev/null | grep -c .)"
             echo "ok_auth: api_noauth=$(grep -c '^[A-Z]* /api/.* auth=no$' "$R/fake/auth") anon_auth=$(grep -c '^GET /o/r/releases/download/.* auth=yes$' "$R/fake/auth") git=$(grep -c '^git [a-z]* auth=yes$' "$R/fake/auth") git_noauth=$(grep -c '^git [a-z]* auth=no$' "$R/fake/auth")" ;;
         after_publish) echo "$mode: rc=$rc delete=$del draft_gets=$(grep -c '^GET /api/v1/repos/o/r/releases/7$' "$R/fake/calls") token_in_argv=$tok" ;;
         out_link) echo "$mode: rc=$rc calls=$(cat "$R/fake/calls" 2>/dev/null | grep -c .)" ;;
