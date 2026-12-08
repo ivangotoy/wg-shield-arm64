@@ -3812,6 +3812,37 @@ if want checks_off; then
     ctl down >/dev/null; rm -rf "$WGS_SYSNET/wgs0" "$RUN/pcalls"
 fi
 
+
+if want screen_pause; then
+    echo "screen_pause: the Battery profile pings nothing while the screen is off, and at once when it comes on"
+    reset_state
+    cat > "$FAKES/getprop-scr" <<EOF2
+#!/bin/sh
+case "\$1" in sys.boot_completed) echo 1 ;; debug.tracing.screen_state) cat "$RUN/screen" ;; esac
+EOF2
+    chmod 755 "$FAKES/getprop-scr"
+    export WGS_GETPROP="$FAKES/getprop-scr"; echo 2 > "$RUN/screen"
+    conf "$WGS_DL/wg-SP-1.conf" 203.0.113.202:51820
+    ctl import wg-SP-1.conf >/dev/null
+    date +%s > "$STATE/fake_hs"; ctl up wg-SP-1 >/dev/null
+    mkdir -p "$WGS_SYSNET/wgs0"; : > "$RUN/pcalls"
+    check "precondition: up, screen on, one ping" "up rc=0 1" "$(st state) $(lcp) $(pcalls)"
+    echo 1 > "$RUN/screen"; : > "$RUN/pcalls"
+    check "Battery, screen off: no ping, noted once in the log" "rc=0 0 yes 1" "$(lcp) $(pcalls) $([ -f "$STATE/live_paused" ] && echo yes || echo no) $(grep -c 'screen off - checks paused (Battery profile)' "$WGS_DATA/logs/wg-shield.log")"
+    lcp >/dev/null
+    check "still off: still no ping, no second log line" "0 1" "$(pcalls) $(grep -c 'screen off - checks paused' "$WGS_DATA/logs/wg-shield.log")"
+    printf '%s\n' orig=wg-SP-1 cur=wg-SP-1 step=1 "at=$(cut -d. -f1 /proc/uptime)" tried= done=0 notified=0 "def=$(st default_net)" > "$STATE/heal"
+    lcp >/dev/null
+    check "screen off, a recovery under way: pinged" 1 "$(pcalls)"
+    rm -f "$STATE/heal"; : > "$RUN/pcalls"
+    echo 2 > "$RUN/screen"
+    check "screen on: pinged at once, the pause note gone, logged" "rc=0 1 no 1" "$(lcp) $(pcalls) $([ -f "$STATE/live_paused" ] && echo yes || echo no) $(grep -c 'screen on - checking the tunnel again' "$WGS_DATA/logs/wg-shield.log")"
+    ctl set profile always >/dev/null; echo 1 > "$RUN/screen"; : > "$RUN/pcalls"
+    check "Always, screen off: pinged" "rc=0 1" "$(lcp) $(pcalls)"
+    ctl set profile battery >/dev/null; ctl down >/dev/null
+    export WGS_GETPROP="$FAKES/getprop"; rm -rf "$WGS_SYSNET/wgs0" "$RUN/pcalls" "$RUN/screen" "$FAKES/getprop-scr"
+fi
+
 echo
 echo "passed $PASS, failed $FAILN"
 [ "$FAILN" = 0 ]
