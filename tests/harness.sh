@@ -3888,6 +3888,23 @@ if want heal_rank; then
     ctl down >/dev/null; ctl set autoswitch 0 >/dev/null
 fi
 
+
+if want action_toggle; then
+    echo "action_toggle: the manager's Action button turns the tunnel off, then the last one on again; switch NAME is up NAME"
+    reset_state
+    conf "$WGS_DL/wg-AC-1.conf" 203.0.113.221:51820; conf "$WGS_DL/wg-AC-2.conf" 203.0.113.222:51820
+    ctl import wg-AC-1.conf >/dev/null; ctl import wg-AC-2.conf >/dev/null
+    date +%s > "$STATE/fake_hs"; ctl up wg-AC-1 >/dev/null
+    check "precondition: up" up "$(st state)"
+    out=$(ctl switch wg-AC-2)
+    check "switch NAME = up NAME" "wg-AC-2 wg-AC-2 up" "$(echo "$out" | sed -n 's/^tunnel=//p') $(setting ACTIVE) $(st state)"
+    out=$($TSH "$MOD/action.sh" 2>&1)
+    check "Action, on: off, direct connection" "1 1 off wlan0" "$(echo "$out" | grep -c '^Turning the tunnel off') $(echo "$out" | grep -c '^Off - direct connection$') $(st state) $(route_of)"
+    out=$($TSH "$MOD/action.sh" 2>&1)
+    check "Action, off: the last tunnel (not the first) on again" "1 1 up wgs0 wg-AC-2" "$(echo "$out" | grep -c '^Turning the tunnel on') $(echo "$out" | grep -c '^Protected: wg-AC-2 (handshake ') $(st state) $(route_of) $(setting ACTIVE)"
+    ctl down >/dev/null
+fi
+
 echo
 echo "passed $PASS, failed $FAILN"
 [ "$FAILN" = 0 ]
