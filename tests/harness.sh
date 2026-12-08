@@ -3620,6 +3620,59 @@ if want inline_comment; then
     ctl remove wg-IC-1 >/dev/null
 fi
 
+if want uninstall; then
+    echo "uninstall: uninstall.sh leaves no rule, table, link, chain or file of the module (the backup stays)"
+    # no watchdog runs here: whether uninstall.sh stops one is a device ordering fact, not checked
+    export WGS_IP="$FAKES/ipn"
+    reset_state; rm -rf "$WGS_IPT_DIR"
+    echo 0 > "$WGS_PROC6/all/disable_ipv6"; mkdir -p "$WGS_PROC6/wgs0"; echo 0 > "$WGS_PROC6/wgs0/disable_ipv6"
+    ip -6 addr add fd11::50/64 dev wlan0 nodad 2>/dev/null
+    ip -6 route add fd11::/64 dev wlan0 table 1028 2>/dev/null
+    ip -6 route add default via fd11::1 dev wlan0 table 1028 2>/dev/null
+    ip -6 rule add pref 16000 fwmark 0x10064/0x1ffff iif lo lookup 1028
+    ip -6 rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1028
+    ip -6 rule add pref 32000 unreachable
+    conf "$WGS_DL/wg-UN-1.conf" 203.0.113.70:51820
+    sed -i 's#^Address = .*#Address = 10.2.0.2/32, fd00::2/128#; s#^AllowedIPs = .*#AllowedIPs = 0.0.0.0/0, ::/0#; s#^DNS = .*#DNS = 10.2.0.1, fd00::53#' "$WGS_DL/wg-UN-1.conf"
+    ctl import wg-UN-1.conf >/dev/null
+    ctl backup >/dev/null
+    date +%s > "$STATE/fake_hs"
+    ctl up wg-UN-1 >/dev/null
+    ctl set landns 1 >/dev/null
+    ctl status >/dev/null
+    # what a speed test killed midway leaves (test_cleanup removes it)
+    ip link add wgt0 type veth 2>/dev/null
+    ip rule add pref 4990 iif lo to 203.0.113.71/32 lookup 1028
+    ip -6 rule add pref 4990 iif lo to 2001:db8::71/128 lookup 1028
+    ip rule add pref 4991 iif lo oif wgt0 lookup 51821
+    ip link set wgt0 up; ip route add default dev wgt0 table 51821
+    # routes that deleting wgs0 and wgt0 does not take away: only the flushes do
+    ip route add 198.51.100.0/24 dev wlan0 table 51821
+    ip route add 198.51.100.0/24 dev wlan0 table 51820
+    ip -6 route add 2001:db8:1::/64 dev wlan0 table 51820
+    # the compatibility copy of the status file (up to 1.0-r3) and the old settings file
+    mkdir -p "$WGS_ADB/wg-shield-state"; echo state=up > "$WGS_ADB/wg-shield-state/status"
+    echo ACTIVE= > "$WGS_ADB/wg-shield.conf"
+    ours() { { ip rule; ip -6 rule; } | grep -cE '^(499[0-9]|50[0-9][0-9]):'; }
+    chains() { cat "$WGS_IPT_DIR/nat" "$WGS_IPT_DIR/filter" "$WGS_IPT_DIR/v6/nat" "$WGS_IPT_DIR/v6/filter" 2>/dev/null | grep -c 'wgs_'; }
+    check "before: up, IPv6 through the tunnel, LAN DNS, the IPv6 DNS refusal" "up tunnel wlan0 yes" "$(st state) $(st ipv6) $(st dns_lan) $(grep -q -- '-N wgs_dnsb' "$WGS_IPT_DIR/v6/filter" 2>/dev/null && echo yes || echo no)"
+    check "before: rules and chains of the module exist" "yes yes" "$([ "$(ours)" -gt 10 ] && echo yes || echo no) $([ "$(chains)" -gt 10 ] && echo yes || echo no)"
+    $TSH "$MOD/uninstall.sh"
+    check "no rule 4990-5099 left (IPv4, IPv6)" 0 "$(ours)"
+    check "tables 51820 and 51821 empty (IPv4, IPv6)" "" "$(ip route show table 51820 2>/dev/null; ip -6 route show table 51820 2>/dev/null; ip route show table 51821 2>/dev/null; ip -6 route show table 51821 2>/dev/null)"
+    check "no wgs0, no wgt0" "no no" "$(ip link show wgs0 >/dev/null 2>&1 && echo yes || echo no) $(ip link show wgt0 >/dev/null 2>&1 && echo yes || echo no)"
+    check "no wgs_ chain or jump (nat, filter, IPv6 nat, IPv6 filter)" 0 "$(chains)"
+    check "the module's folder, the old status copy and the old settings file gone" "no no no" "$([ -e "$WGS_DATA" ] && echo yes || echo no) $([ -e "$WGS_ADB/wg-shield-state" ] && echo yes || echo no) $([ -e "$WGS_ADB/wg-shield.conf" ] && echo yes || echo no)"
+    check "the backup in shared storage stays" yes "$([ -s "$WGS_BACKUP_ROOT/wg-shield-backup.zip" ] && echo yes || echo no)"
+    rm -rf "$WGS_BACKUP_ROOT" "$WGS_DL/wg-UN-1.conf"
+    ip -6 rule del pref 32000 unreachable; ip -6 rule del pref 31000; ip -6 rule del pref 16000
+    ip -6 route del default via fd11::1 dev wlan0 table 1028 2>/dev/null
+    ip -6 route del fd11::/64 dev wlan0 table 1028 2>/dev/null
+    ip -6 addr del fd11::50/64 dev wlan0 2>/dev/null
+    echo 1 > "$WGS_PROC6/all/disable_ipv6"
+    export WGS_IP="$REALIP"
+fi
+
 echo
 echo "passed $PASS, failed $FAILN"
 [ "$FAILN" = 0 ]
