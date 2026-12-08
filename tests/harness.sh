@@ -311,7 +311,7 @@ EOF
 fi
 
 if want zipnames; then
-    echo "zipnames: zip entries with spaces are imported and restored"
+    echo "zipnames: zip entries with spaces are imported and restored, entries with the same name are not imported twice"
     reset_state
     if command -v python3 >/dev/null; then
         conf "$RUN/inner.conf" 203.0.113.16:51820
@@ -329,6 +329,30 @@ EOF
         out=$(ctl restore 2>&1)
         check "restore: both entries imported" 2 "$(echo "$out" | kv imported)"
         rm -f "$WGS_BACKUP_ROOT/wg-shield-backup.zip" "$WGS_DL/spaces.zip"
+        # entries that come out with the same tunnel name (characters made "_",
+        # a folder, the 40-character cut): one of each pair is imported, the
+        # other skipped with the reason; a tunnel there before is replaced
+        ctl removeall >/dev/null
+        conf "$WGS_DL/a_b.conf" 203.0.113.120:51820
+        ctl import a_b.conf >/dev/null
+        conf "$RUN/c1.conf" 203.0.113.121:51820; conf "$RUN/c2.conf" 203.0.113.122:51820
+        python3 -I - "$WGS_DL/same.zip" "$RUN/c1.conf" "$RUN/c2.conf" <<'EOF2'
+import sys, zipfile
+l = "L" * 40
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    for a, b in (("a+b.conf", "a=b.conf"), (l + "x.conf", l + "y.conf"), ("x/BG.conf", "y/BG.conf")):
+        z.write(sys.argv[2], a); z.write(sys.argv[3], b)
+EOF2
+        out=$(ctl import same.zip 2>&1)
+        check "same name: one of each pair imported, the other skipped" "3 3" "$(echo "$out" | kv imported) $(echo "$out" | kv skipped)"
+        check "same name: the reason for each skipped one" 3 "$(echo "$out" | grep -c '^skipped=.* reason=another file of this import is imported as ')"
+        check "same name: the tunnel there before replaced, by one of the pair" "1 yes" "$(echo "$out" | grep -c '^replaced=a_b ') $(grep -qE '^Endpoint = 203\.0\.113\.12[12]:' "$WGS_DATA/tunnels/a_b.conf" && echo yes || echo no)"
+        check "same name: three tunnels, no other file" "BG LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL a_b" "$(ctl list | sed -n 's/^tunnel=\([^ ]*\) .*/\1/p' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+        ctl removeall >/dev/null
+        cp "$WGS_DL/same.zip" "$WGS_BACKUP_ROOT/wg-shield-backup.zip"
+        out=$(ctl restore 2>&1)
+        check "same name, restore: one of each pair imported, the other skipped" "3 3" "$(echo "$out" | kv imported) $(echo "$out" | kv skipped)"
+        rm -f "$WGS_BACKUP_ROOT/wg-shield-backup.zip" "$WGS_DL/same.zip" "$WGS_DL/a_b.conf" "$RUN/c1.conf" "$RUN/c2.conf"
     else
         echo "  skip (python3 missing)"
     fi

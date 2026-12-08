@@ -88,6 +88,10 @@ Google Pay with the tunnel on (opt-in), bounded host-name lookups, speed test fi
 * **WebUI: an import that skips a file says which and why** - the message after an import said only how many files were skipped and "see Log". It now names the first skipped file and the reason (a bad endpoint, a key that is not a real key, ...) and stays up 8 s; when more were skipped, the Log still lists them all
 * **Release pipeline: the release page says what changed** - a release's text held only the build lines (versionCode, sha256, update link). It now also carries the CHANGELOG section written since the last release (*Fork fixes after* that version). A `versionCode` line in that text cannot raise the next release's versionCode: only the build lines above it are read for that
 
+### Fork fixes after 2.10-ci22
+
+* **Import: two files that come out with the same tunnel name no longer replace each other** - names keep only letters, digits, `. _ -` and at most 40 characters, so `a+b.conf` and `a=b.conf` (or `x/BG.conf` and `y/BG.conf` in one zip) both became the tunnel `a_b`: the second file replaced the first one in the same import, and the import still counted two. Now the first one is imported and the other is skipped, with the reason in the message and the Log. A tunnel that existed before the import is still replaced. Restore works the same way
+
 ---
 
 ## 2.9.4
