@@ -1394,12 +1394,21 @@ wgs_tick() {
             ST_TYPE=$T_TYPE
             st_endpoint
             ST_EPHOST=""; [ -n "$T_EPHOST" ] && ST_EPHOST=$T_EP
-            [ "$ST_STATE" = up ] && gpay_refresh
             capture=1
             [ "$S_KILLSWITCH" = 0 ] && [ "$ST_STATE" != up ] && capture=0
             nets_classify; ST_NETS=$NETS_ST
             [ "$capture" = 1 ] || EXTRA=""
             rules_sync "$capture" || return 2
+            # Google Pay's lookups (up to GPAY_WAIT s) only after the routing
+            # follows the new network: before, the tunnel's endpoint rule
+            # still pointed at the old network, the lookups hung for the whole
+            # deadline and the tunnel stayed dead that long after Wi-Fi went
+            # (Android's Private DNS check of mobile data failed in that gap).
+            # Their rules (5015) follow in a second, cheap rules_sync.
+            if [ "$ST_STATE" = up ]; then
+                gpay_refresh
+                rules_sync "$capture" || return 2
+            fi
             shutting_down && return 2
             dns_ensure "$capture"
             wg_transfer

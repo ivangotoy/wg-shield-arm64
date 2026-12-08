@@ -9,6 +9,7 @@ Google Pay with the tunnel on (opt-in), bounded host-name lookups, speed test fi
 * **Google Pay: Play services installed later is found** - "not installed" is asked again every 10 minutes instead of only at boot
 * **Google Pay: IPv4 and IPv6 lookups** ask ping for the right address family; on an IPv6 tunnel over a network without IPv6, Play services' IPv6 to those addresses is refused so it takes IPv4
 * **Google Pay: the 24-hour window also holds while no lookup runs** (tunnel down or screen off)
+* **Google Pay: the tunnel follows a network change at once** - the payment-server lookup ran before the routing moved to the new network and waited its full 6 s through a dead tunnel, so after Wi-Fi went the phone had no internet for about 7 s; Android's Private DNS check of mobile data fell into that gap and failed ("Private DNS server cannot be accessed"). The lookup now runs after the routing is updated
 * **No rule 5001 of a killed host-name lookup stays behind** - the next check removes it
 * **Restart during a lookup leaves nothing running** - the watchdog stops the lookup's ping, removes its temp files and releases the lock when it gets a TERM
 * **A host-name lookup round stays within 18 seconds**, shared among the resolvers, so commands no longer answer *busy - try again* while resolvers do not answer
