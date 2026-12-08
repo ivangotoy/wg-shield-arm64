@@ -134,7 +134,8 @@ fi
 [ "$MODE" = release ] || die "unknown mode $MODE"
 : "${RELEASE_TOKEN:?}" "${RUN_NUMBER:?}"
 # the token stays a shell variable only (the header file, auth()): no child
-# (curl, git, python3, unzip) gets it in its environment
+# (curl, git, python3, unzip) gets RELEASE_TOKEN in its environment; git_auth hands
+# git the header alone, as GIT_CONFIG_VALUE_<n>, for that one call
 export -n RELEASE_TOKEN
 API="$SERVER_URL/api/v1/repos/$REPOSITORY"
 # The token never goes into argv: curl reads the header from a 0600 file that is removed
