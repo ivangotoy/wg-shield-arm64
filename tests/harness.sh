@@ -3735,6 +3735,7 @@ if want key_leak; then
 case "\$1" in
     --version) echo "$t-tools v1.0.0" ;;
     show) printf '%s\n' "interface: \$2" "  public key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=" "  private key: $KPRIV" "$hpk" "" "peer: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=" "  preshared key: $KPSK" "  endpoint: 203.0.113.90:51820" ;;
+    setconf) printf 'Line unrecognized: \140PrivateKey=%s\047\nConfiguration parsing error\n' "$KPRIV" >&2; exit 1 ;;
 esac
 EOF
         chmod 755 "$RUN/fake-$t"
@@ -3768,6 +3769,22 @@ $(ctl $c 2>&1)"
     check "no key in ctl log" 0 "$(ctl log 400 2>&1 | grep -cE "$keys")"
     check "no key in any file of the module except the tunnel files" "" "$(grep -rlE "$keys" "$WGS_DATA" 2>/dev/null | grep -v "^$WGS_DATA/tunnels/[^/]*\.conf\$")"
     check "tunnel files 600 in a 700 folder, the data folder 700" "600 600 700 700" "$(stat -c %a "$WGS_DATA/tunnels/wg-KL-1.conf" "$WGS_DATA/tunnels/awg-KL-2.conf" "$WGS_DATA/tunnels" "$WGS_DATA" | tr '\n' ' ' | sed 's/ $//')"
+    # the setconf error path, which the fake link never takes: the real link
+    # type (WGS_LINKTYPE unset, an ip that makes "type wireguard" a veth) and a
+    # wg whose setconf refuses the file quoting the private key's line between
+    # ` and ' - the log keeps the message, not the key
+    ctl down >/dev/null 2>&1
+    cat > "$RUN/ip-wgveth" <<EOF
+#!/bin/sh
+for x do shift; case "\$x" in wireguard|amneziawg) x=veth ;; esac; set -- "\$@" "\$x"; done
+exec "$REALIP" "\$@"
+EOF
+    chmod 755 "$RUN/ip-wgveth"
+    out=$(unset WGS_LINKTYPE; WGS_IP="$RUN/ip-wgveth" WGS_UP_WAIT=1 ctl up wg-KL-1 2>&1)
+    check "setconf refused: the state says so" "error fake-wg_setconf_failed" "$(st state) $(st reason)"
+    check "setconf refused: the log has the message with the quoted line cut" 1 "$(grep -cF 'fake-wg setconf (wg-KL-1): Line unrecognized: `…'"'"' Configuration parsing error' "$WGS_DATA/logs/wg-shield.log")"
+    check "setconf refused: no key in the output, the log or a state file" "0 0 " "$(printf '%s\n' "$out" | grep -cE "$keys") $(grep -cE "$keys" "$WGS_DATA/logs/wg-shield.log") $(grep -rlE "$keys" "$WGS_DATA" 2>/dev/null | grep -v "^$WGS_DATA/tunnels/[^/]*\.conf\$")"
+    rm -f "$RUN/ip-wgveth"
     ctl down >/dev/null 2>&1
     rm -rf "$WGS_SYSNET/wgs0" "$WGS_BACKUP_ROOT" "$RUN/fake-wg" "$RUN/fake-awg" "$WGS_DL"/*KL-*.conf
     unset WGS_WG WGS_AWG
