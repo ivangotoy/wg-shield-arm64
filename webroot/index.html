@@ -610,7 +610,7 @@ function fmtBytes(b) {
 }
 function netName(n) { return !n ? 'none' : /^wlan/.test(n) ? 'Wi-Fi' : /^rmnet|^ccmni|^v4-rmnet/.test(n) ? 'Mobile' : n; }
 let _toastTimer = null;
-function toast(msg, type) { const t = $('toast'); t.textContent = msg; t.className = 'toast show ' + (type || ''); clearTimeout(_toastTimer); _toastTimer = setTimeout(() => { t.className = 'toast'; }, 2600); }
+function toast(msg, type, ms) { const t = $('toast'); t.textContent = msg; t.className = 'toast show ' + (type || ''); clearTimeout(_toastTimer); _toastTimer = setTimeout(() => { t.className = 'toast'; }, ms || 2600); }
 setInterval(() => { $('clock').textContent = new Date().toTimeString().slice(0, 8); }, 1000);
 
 // two-tap confirm for destructive buttons ("Sure?")
@@ -1111,12 +1111,21 @@ async function loadFiles() {
 let FILES = [];
 // ctl files row: size|mtime|configs|name - the name last, it may contain "|"
 function fileRow(line) { const f = String(line).split('|'); return { size: f[0], mtime: f[1], n: f[2], name: f.slice(3).join('|') }; }
+// import's first "skipped=<file> reason=<why>" line as "<file>: <why>", cut short
+// (parseKV keeps only the last skipped=, the count)
+function firstSkip(text) {
+  const l = String(text || '').split('\n').find(x => /^skipped=.* reason=/.test(x)); if (!l) return '';
+  const i = l.indexOf(' reason='), cut = (s, n) => s.length > n ? s.slice(0, n - 1) + '…' : s;
+  return cut(l.slice(8, i), 40) + ': ' + cut(l.slice(i + 8), 120);
+}
 async function importFile(b) {
   const name = FILES[num(b.dataset.i)]; if (!name) return;
-  const r = parseKV(await ctl('import ' + q(name), 60000));
-  const done = num(r.imported), skip = num(r.skipped);
-  if (r.ok === '1') toast(`Imported ${done}` + (skip ? `, skipped ${skip} (see Log)` : '') + ' - delete the file now', 'ok');
-  else toast(r.error || (skip ? `Nothing imported: ${skip} skipped (see Log)` : 'Import failed'), 'err');
+  const out = await ctl('import ' + q(name), 60000), r = parseKV(out);
+  const done = num(r.imported), skip = num(r.skipped), why = firstSkip(out);
+  const sk = !why ? 'see Log' : skip > 1 ? why + ' - all in Log' : why;
+  const ms = why ? 8000 : 0;   // a reason takes longer to read
+  if (r.ok === '1') toast(`Imported ${done}` + (skip ? `, skipped ${skip} (${sk})` : '') + ' - delete the file now', 'ok', ms);
+  else toast(r.error || (skip ? `Nothing imported: ${skip} skipped (${sk})` : 'Import failed'), 'err', ms);
   _tunSig = ''; await poll(); await loadFiles();
 }
 async function delFile(b) {

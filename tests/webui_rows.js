@@ -61,7 +61,7 @@ process.on('exit', () => { if (!asyncDone) { console.log('  FAIL the openExt che
   check('openExt exists', !!oe);
   if (!oe) return;
   const toasts = [];
-  ctx.toast = (m, t) => { toasts.push([String(m), t]); };
+  ctx.toast = (m, t, ms) => { toasts.push([String(m), t, ms]); };
   // the hook sees the page's own toasts (Backup with no tunnels always toasts)
   await vm.runInContext('doBackup', ctx)(null);
   check('the toast hook sees the page\'s toasts', toasts.length === 1 && toasts[0][1] === 'err');
@@ -205,6 +205,22 @@ process.on('exit', () => { if (!asyncDone) { console.log('  FAIL the openExt che
     vm.runInContext('renderBanner', ctx)({ watchdog: 'running', state: 'error', reason, killswitch: '0', tunnel: 'wg-X' });
     const b = (els.banner || {}).innerHTML || '';
     check(`error banner, reason ${reason.split(':')[0]}: in words, the file's text escaped`, b.endsWith(want) && !b.includes('invalid_tunnel'));
+  }
+  // Import: the toast names the first skipped file and why (ctl prints
+  // skipped=<file> reason=<why> per file, then the count skipped=N)
+  {
+    const ctlI = ctx.ctl;
+    let impOut = '';
+    ctx.ctl = async (args) => /^import /.test(args) ? impOut : '';
+    vm.runInContext('FILES = ["export.zip"]', ctx);
+    const imp = async (o) => { impOut = o; toasts.length = 0; let threw = false; try { await vm.runInContext('importFile', ctx)({ dataset: { i: '0' } }); } catch (e) { threw = true; } return threw ? ['threw'] : toasts.map(t => t[1] + ' ' + t[0] + (t[2] >= 8000 ? ' [8s+]' : '')); };
+    let got = await imp('skipped=bad <b>1</b> reason=Endpoint has no host\nok=1\nimported=2\nskipped=1\nnote=delete the export\n');
+    check('import, one file skipped: the toast names it and why, shown 8 s', got.length === 1 && got[0] === 'ok Imported 2, skipped 1 (bad <b>1</b>: Endpoint has no host) - delete the file now [8s+]');
+    got = await imp('skipped=a reason=no PrivateKey\nskipped=b reason=no peer PublicKey\nok=0\nimported=0\nskipped=2\n');
+    check('import, every file skipped: the first one and why, the rest in Log', got.length === 1 && got[0] === 'err Nothing imported: 2 skipped (a: no PrivateKey - all in Log) [8s+]');
+    got = await imp('skipped=c reason=' + 'x'.repeat(300) + '\nok=0\nimported=0\nskipped=1\n');
+    check('import, a long reason: cut short', got.length === 1 && got[0].length < 200 && got[0].startsWith('err Nothing imported: 1 skipped (c: xxx') && got[0].endsWith('…) [8s+]'));
+    ctx.ctl = ctlI;
   }
   ctx.document = doc; delete ctx.ksu;
 })().catch(e => check(`openExt checks: no exception (${e && e.message})`, false))
