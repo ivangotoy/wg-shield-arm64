@@ -3777,6 +3777,41 @@ if want delbackup_log; then
     rm -f "$WGS_DL/wg-DB-1.conf"
 fi
 
+
+# one liveness check as the watchdog runs it, with a ping that notes each call in $RUN/pcalls
+cat > "$FAKES/ping-log" <<EOF2
+#!/bin/sh
+echo ping >> "$RUN/pcalls"; exit 0
+EOF2
+chmod 755 "$FAKES/ping-log"
+lcp() {
+    rm -f "$STATE/live_probe_at"
+    # shellcheck disable=SC2016 # expanded by the inner shell
+    WGS_PING="$FAKES/ping-log" $TSH -c '. "$WGS_MODDIR/sh/common.sh"; . "$WGS_MODDIR/sh/tunnels.sh"; . "$WGS_MODDIR/sh/net.sh"; settings_load; live_check; echo "rc=$?"'
+}
+pcalls() { grep -c . "$RUN/pcalls" || :; }   # the cases empty the file first
+
+if want checks_off; then
+    echo "checks_off: Check every Off forgets a no-answer, sends no liveness ping, a recovery ends on the handshake"
+    reset_state
+    conf "$WGS_DL/wg-CO-1.conf" 203.0.113.201:51820
+    ctl import wg-CO-1.conf >/dev/null
+    date +%s > "$STATE/fake_hs"; ctl up wg-CO-1 >/dev/null
+    check "precondition: up" up "$(st state)"
+    echo wg-CO-1 > "$STATE/pingable"; echo 100 > "$STATE/alive_at"; echo 200 > "$STATE/dead_at"
+    out=$(ctl set checks off)
+    check "set checks off: the old no-answer is forgotten, no recovery" "up  off off" "$(echo "$out" | sed -n 's/^state=//p') $(echo "$out" | sed -n 's/^recover=//p') $(echo "$out" | sed -n 's/^checks=//p') $(setting CHECKS)"
+    mkdir -p "$WGS_SYSNET/wgs0"; : > "$RUN/pcalls"; echo 300 > "$STATE/dead_at"
+    check "live check with checks off: no ping, a no-answer dropped, the tick runs now" "rc=1 0 no" "$(lcp) $(pcalls) $([ -f "$STATE/dead_at" ] && echo yes || echo no)"
+    printf '%s\n' orig=wg-CO-1 cur=wg-CO-1 step=1 "at=$(cut -d. -f1 /proc/uptime)" tried= done=0 notified=0 "def=$(st default_net)" > "$STATE/heal"
+    date +%s > "$STATE/fake_hs"; ctl status >/dev/null
+    check "checks off: a recovery ends on the handshake alone" "up  1" "$(st state) $(st recover) $(grep -c 'recovery: wg-CO-1 answers again after restart 1' "$WGS_DATA/logs/wg-shield.log")"
+    out=$(ctl set checks 5)
+    check "set checks 5" "5 5" "$(echo "$out" | kv checks) $(setting CHECKS)"
+    check "set checks 7 refused, 30 taken" "1 30" "$(ctl set checks 7 | grep -c '^error=usage: set checks 5|30|off') $(ctl set checks 30 | kv checks)"
+    ctl down >/dev/null; rm -rf "$WGS_SYSNET/wgs0" "$RUN/pcalls"
+fi
+
 echo
 echo "passed $PASS, failed $FAILN"
 [ "$FAILN" = 0 ]
