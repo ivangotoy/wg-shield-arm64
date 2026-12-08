@@ -82,6 +82,10 @@ Google Pay with the tunnel on (opt-in), bounded host-name lookups, speed test fi
 * **Backup: an app cannot run a command as root through the backup folder** - while a backup was written, its list of entries lay next to the zip in `/storage/emulated/0/wg-shield/`, where apps with access to all files can write, and was read back into the shell's arithmetic: an app that changed it during a backup started from the WebUI got a command run as root. The list now stays in the module's own root-only folder
 * **Release pipeline: a release no longer merges upstream changes on its own** - the build merged whatever upstream's main held at that moment into the release without anyone reading it first. Now the build stops when upstream has commits main does not hold ("merge and review them in main first"); a release carries only what is on main
 
+### Fork fixes after 2.10-ci21
+
+* **WebUI: the error banner says in words that a tunnel file is no longer valid** - for a tunnel whose file fails the checks when it is loaded, the banner showed the status key itself (*Error - direct connection: invalid_tunnel: Endpoint has no host*). It now says *the tunnel file is invalid:* followed by what is wrong
+
 ---
 
 ## 2.9.4

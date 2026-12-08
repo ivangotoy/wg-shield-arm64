@@ -198,6 +198,14 @@ process.on('exit', () => { if (!asyncDone) { console.log('  FAIL the openExt che
     check(`Copy report, the copy ${res ? 'works: "Report copied"' : 'fails: an error toast, not "Report copied"'}`, toasts.length === 1 && toasts[0][1] === want && /Report copied/.test(toasts[0][0]) === res);
   }
   ctx.navigator = nav0;
+  // the error banner says what is wrong in words, also for a tunnel file that
+  // is no longer valid (reason invalid_tunnel: <why>, the why from the file)
+  ctx.document = { getElementById: id => els[id] || (els[id] = { innerHTML: '', textContent: '' }) };
+  for (const [reason, want] of [['tunnel_missing', 'Error - direct connection: the tunnel file is missing'], ['invalid_tunnel: Endpoint has no host <b>x</b>', 'Error - direct connection: the tunnel file is invalid: Endpoint has no host &lt;b&gt;x&lt;/b&gt;']]) {
+    vm.runInContext('renderBanner', ctx)({ watchdog: 'running', state: 'error', reason, killswitch: '0', tunnel: 'wg-X' });
+    const b = (els.banner || {}).innerHTML || '';
+    check(`error banner, reason ${reason.split(':')[0]}: in words, the file's text escaped`, b.endsWith(want) && !b.includes('invalid_tunnel'));
+  }
   ctx.document = doc; delete ctx.ksu;
 })().catch(e => check(`openExt checks: no exception (${e && e.message})`, false))
   .finally(() => { asyncDone = true; process.exit(fail ? 1 : 0); });
