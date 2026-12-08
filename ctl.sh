@@ -321,7 +321,8 @@ case "$cmd" in
         lock_release
         err=$(printf '%s\n' "$out" | sed -n 's/^error=//p')
         [ -z "$err" ] || fail "$err"
-        wlog INFO "ctl: restore from $BKZIP - $(printf '%s\n' "$out" | sed -n 's/^imported=//p') imported, $(printf '%s\n' "$out" | sed -n 's/^skipped=//p') skipped"
+        # the counts only: the output also holds a line per file (imported=<name> ..., skipped=<file> reason=...)
+        wlog INFO "ctl: restore from $BKZIP - $(printf '%s\n' "$out" | sed -n 's/^imported=\([0-9][0-9]*\)$/\1/p') imported, $(printf '%s\n' "$out" | sed -n 's/^skipped=\([0-9][0-9]*\)$/\1/p') skipped"
         if [ "$rc" = 0 ]; then echo "ok=1"; else echo "ok=0"; echo "error=nothing imported (see Log)"; fi
         printf '%s\n' "$out"
         exit "$rc"

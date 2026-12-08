@@ -418,6 +418,7 @@ if want backup; then
     out=$(ctl restore)
     check "restore imported" 2 "$(echo "$out" | kv imported)"
     check "restore favorites" 1 "$(echo "$out" | kv favorites)"
+    check "restore: one log line with the counts, every log line dated" "1 0" "$(grep -c '\] ctl: restore from .* - 2 imported, 0 skipped$' "$WGS_DATA/logs/wg-shield.log") $(grep -cvE '^([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}|boot \+[0-9]+s) \[' "$WGS_DATA/logs/wg-shield.log")"
     # the backup folder is shared storage (apps with all-files access write
     # there): a list file there that an app rewrites while the backup runs
     # must not reach root's shell arithmetic. The stand-in busybox appends a
