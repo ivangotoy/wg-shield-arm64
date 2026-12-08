@@ -77,6 +77,10 @@ Google Pay with the tunnel on (opt-in), bounded host-name lookups, speed test fi
 
 * **Speed test: a tunnel imported again on another server while a test runs loses the old server's result** - an import (or a restore) during a speed test left the result alone and the test was to take care of it when it ended, but it never did: the tunnel stayed named on its old server's result, which the WebUI showed and the auto-switch ranked it by, and when it was one of the tested box's tunnels and not measured yet, its new file was loaded on the test interface against the old server address and that result was credited to the other tunnels there. A tunnel imported again on another server meanwhile is now left out of its old address's measurement, an address left without tunnels is not measured, and the test drops such a tunnel's old result when it saves its own
 
+### Fork fixes after 2.10-ci20
+
+* **Backup: an app cannot run a command as root through the backup folder** - while a backup was written, its list of entries lay next to the zip in `/storage/emulated/0/wg-shield/`, where apps with access to all files can write, and was read back into the shell's arithmetic: an app that changed it during a backup started from the WebUI got a command run as root. The list now stays in the module's own root-only folder
+
 ---
 
 ## 2.9.4

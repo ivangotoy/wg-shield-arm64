@@ -394,6 +394,29 @@ if want backup; then
     out=$(ctl restore)
     check "restore imported" 2 "$(echo "$out" | kv imported)"
     check "restore favorites" 1 "$(echo "$out" | kv favorites)"
+    # the backup folder is shared storage (apps with all-files access write
+    # there): a list file there that an app rewrites while the backup runs
+    # must not reach root's shell arithmetic. The stand-in busybox appends a
+    # line to every .list file in the backup folder on each gzip call.
+    cat > "$FAKES/bb-listtamper" <<'EOF'
+#!/bin/sh
+a=$1; shift
+if [ "$a" = gzip ]; then
+    for f in "$WGS_BACKUP_ROOT"/.*.list; do
+        [ -f "$f" ] && printf '%s\n' 'evil.conf|xxxx|a[$(touch${IFS}$S1_RUN/s1-pwned)]|0' >> "$f"
+    done
+fi
+[ -n "$S1_REALBB" ] && exec "$S1_REALBB" "$a" "$@"
+exec "$a" "$@"
+EOF
+    chmod 755 "$FAKES/bb-listtamper"
+    rm -f "$RUN/s1-pwned" "$WGS_BACKUP_ROOT/wg-shield-backup.zip"
+    out=$(S1_RUN="$RUN" S1_REALBB="${WGS_TEST_BB:-}" WGS_BB="$FAKES/bb-listtamper" ctl backup 2>&1)
+    check "backup, list tampered in shared storage: no command from it ran" no "$([ -e "$RUN/s1-pwned" ] && echo yes || echo no)"
+    check "backup, list tampered in shared storage: backed up" 2 "$(echo "$out" | kv backed_up)"
+    check "backup, list tampered in shared storage: zip entries" "backup-info.txt favorites.txt wg-BG-2.conf wg-BG-3.conf" "$(unzip -Z1 "$WGS_BACKUP_ROOT/wg-shield-backup.zip" 2>/dev/null | sort | tr '\n' ' ' | sed 's/ $//')"
+    check "backup, list tampered in shared storage: no list file left there" 0 "$(find "$WGS_BACKUP_ROOT" -name '*.list' | wc -l)"
+    rm -f "$RUN/s1-pwned" "$FAKES/bb-listtamper"
 fi
 
 # tick until the status key has the value (at most N ticks, 1.1 s apart)

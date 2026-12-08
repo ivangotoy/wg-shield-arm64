@@ -250,10 +250,12 @@ _le() {
     done
 }
 
-# zip_store OUT DIR NAME... - stored zip of DIR/NAME files (names: [A-Za-z0-9._-])
+# zip_store OUT DIR NAME... - stored zip of DIR/NAME files (names: [A-Za-z0-9._-]).
+# The entry list it reads back goes into shell arithmetic, so it is kept in DIR
+# (root-only), never next to OUT: OUT is in shared storage, where apps write
 zip_store() {
     _zo=$1; _zd=$2; shift 2
-    _zl="$_zo.list"; : > "$_zo" || return 1; : > "$_zl"
+    _zl="$_zd/.zip_store.list"; : > "$_zo" || return 1; : > "$_zl" || return 1
     set -- $(date '+%Y %m %d %H %M %S') "$@"
     _zY=$1; _zM=${2#0}; _zD=${3#0}; _zh=${4#0}; _zm=${5#0}; _zs=${6#0}; shift 6
     _F=""; _le $(( (_zh << 11) | (_zm << 5) | (_zs / 2) )) 2; _le $(( ((_zY - 1980) << 9) | (_zM << 5) | _zD )) 2
@@ -284,7 +286,7 @@ zip_store() {
     rm -f "$_zl"
 }
 
-bk_fix() {  # leftovers: an interrupted backup, the folder of 2.6-test1
+bk_fix() {  # leftovers: an interrupted backup (the .list: older versions), the folder of 2.6-test1
     rm -f "$BACKUP_ROOT/.wg-shield-backup.zip.tmp" "$BACKUP_ROOT/.wg-shield-backup.zip.tmp.list" 2>/dev/null
 }
 bk_count() { if [ -f "$BKZIP" ]; then _bk_unzip -l "$BKZIP" 2>/dev/null | grep -cE '\.conf$'; else echo 0; fi; }
