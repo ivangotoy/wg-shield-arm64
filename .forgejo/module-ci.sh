@@ -186,8 +186,11 @@ print(len(l), max(v, default=0))')" || { log "release list page $p: unreadable";
     log "release list: more than 100 pages"; return 1
 }
 # notes - the section of CHANGELOG_PATH at SRC_SHA headed "... after <V>", V the version
-# main's UPDATE_JSON_PATH names (the last release), up to the next heading or "---" and
-# at most 60000 characters; nothing when there is no such section or it cannot be read
+# main's UPDATE_JSON_PATH names (the last release), up to the next heading or "---", cut
+# (at a whole character) where it would take more than 60000 characters JSON-escaped:
+# the body goes to python3 and, escaped in the request, to curl as one argument each, and
+# Linux refuses one over 128 KiB (a non-ASCII character is 6 escaped, 3 UTF-8 bytes);
+# nothing when there is no such section or it cannot be read
 notes() {
     local prev
     [ -n "$CHANGELOG_PATH" ] || return 0
@@ -195,7 +198,7 @@ notes() {
 d=json.load(sys.stdin); v=d.get("version") if isinstance(d,dict) else None
 print(v if isinstance(v,str) else "")')" || return 0
     [ -n "$prev" ] || return 0
-    git show "$SRC_SHA:$CHANGELOG_PATH" 2>/dev/null | python3 -I -c 'import re,sys
+    git show "$SRC_SHA:$CHANGELOG_PATH" 2>/dev/null | python3 -I -c 'import json,re,sys
 want=re.compile(r"#{2,6} .* after "+re.escape(sys.argv[1])+r"[ \t]*")
 out=None
 for line in sys.stdin.read().splitlines():
@@ -203,7 +206,12 @@ for line in sys.stdin.read().splitlines():
         if want.fullmatch(line): out=[line]
     elif re.match(r"#{1,6} |---[ \t]*$", line): break
     else: out.append(line)
-if out: print("\n".join(out).strip()[:60000])' "$prev"
+if out:
+    s="\n".join(out).strip(); n=0
+    for i,c in enumerate(s):
+        n+=len(json.dumps(c))-2
+        if n>60000: s=s[:i]; break
+    print(s)' "$prev"
 }
 
 REL="$(pwd)/rel"

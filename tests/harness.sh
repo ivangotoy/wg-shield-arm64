@@ -3256,6 +3256,7 @@ if want ci_release; then
     check "release: a versionCode line in the changelog text of a published body (after its header, LF or CRLF) does not count" "vc_notes: rc=0 posts=1 update_json_vc=6 zip_vc=6" "$(echo "$out" | grep '^vc_notes: ')"
     check "release body: the changelog section after the last release, as written (backticks, \$, quotes), not the older ones or what follows ---" "notes_ok: rc=0 header_vc=6 section=yes first=yes older=no other=no chars=105" "$(echo "$out" | grep '^notes_ok: ')"
     check "release body: no section after the last release: the header alone" "notes_none: rc=0 header_vc=6 section=no first=no older=no other=no chars=0" "$(echo "$out" | grep '^notes_none: ')"
+    check "release body: a section over Linux's 128 KiB for one argument once JSON-escaped: published, cut at 60000 escaped characters" "notes_big: rc=0 section=yes cut=yes" "$(echo "$out" | grep '^notes_big: ')"
     check "release body with this repo's CHANGELOG.md: its newest fork section, nothing else" "notes_real: rc=0 header_vc=6 section=yes first=yes older=no other=no" "$(echo "$out" | grep '^notes_real: ' | sed 's/ chars=[0-9]*$//')"
     check "build step: the zip holds the module's files and THIRD_PARTY_NOTICES.md" "build: rc=0 top=LICENSE META-INF THIRD_PARTY_NOTICES.md action.sh ctl.sh customize.sh module.prop post-fs-data.sh service.sh sh system uninstall.sh webroot wg-shield.png" "$(echo "$out" | grep '^build: ')"
     check "build step: the copy of the tree holds no test run" no "$([ -e "$RUN/ci/build/tests/.run" ] && echo yes || echo no)"

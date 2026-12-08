@@ -488,7 +488,10 @@ echo "up_moved_base: build_rc=$brc bases=$(git -C "$R/repo" merge-base --all FET
 #   notes_none    no section after 1.0-ci4: the body is the header alone
 #   notes_real    (with TREE) TREE's CHANGELOG.md, update.json naming the
 #                 version of its newest "Fork fixes after" heading: that section
-for mode in vc_ok vc_lowered vc_published vc_nojson vc_nokey vc_badjson vc_badvc vc_listfail vc_notes notes_ok notes_none notes_real; do
+#   notes_big     the section holds 25000 non-ASCII characters (150000 JSON-escaped,
+#                 over Linux's 128 KiB for one argument): published, the section cut
+#                 at 60000 escaped characters
+for mode in vc_ok vc_lowered vc_published vc_nojson vc_nokey vc_badjson vc_badvc vc_listfail vc_notes notes_ok notes_none notes_real notes_big; do
     [ "$mode" = notes_real ] && [ -z "$TREE" ] && continue
     R="$D/$mode"; mkdir -p "$R/seed/.forgejo" "$R/work/.ci-out" "$R/fake"
     printf '%s\n' ZIP_PREFIX=demo VERSION_CODE_FLOOR=1 VERSION_CODE_OFFSET=1 UPDATE_JSON_PATH=update.json SYNC_ROOT_PROP=module.prop CHANGELOG_PATH=CHANGELOG.md 'build() { :; }' > "$R/seed/.forgejo/module-ci.conf"
@@ -497,6 +500,8 @@ for mode in vc_ok vc_lowered vc_published vc_nojson vc_nokey vc_badjson vc_badvc
     case "$mode" in
         notes_ok|vc_*) printf '%s\n' '# Changelog' '' '## 1.0' '' '* upstream text' '' '### Fork fixes after 1.0-ci3' '' '* an older fix' '' '### Fork fixes after 1.0-ci4' '' '* **A `ctl.sh` fix** - "quoted" and $HOME stay as they are' 'versionCode 9999' '' '---' '' '## 0.9' '' '* oldest' > "$R/seed/CHANGELOG.md" ;;
         notes_none) printf '%s\n' '# Changelog' '' '### Fork fixes after 1.0-ci3' '' '* an older fix' > "$R/seed/CHANGELOG.md" ;;
+        notes_big) { printf '%s\n' '# Changelog' '' '### Fork fixes after 1.0-ci4' '' '* a fix'
+            python3 -I -c 'print("\n".join("\u2014" * 100 for _ in range(250)))'; printf '%s\n' '' '---' '' '## 0.9'; } > "$R/seed/CHANGELOG.md" ;;
         notes_real) cp "$TREE/CHANGELOG.md" "$R/seed/CHANGELOG.md"
             nv=$(sed '/^---/,$d' "$TREE/CHANGELOG.md" | sed -n 's/^### Fork fixes after //p' | tail -n 1) ;;
     esac
@@ -538,6 +543,9 @@ want = "### Fork fixes after " + sys.argv[2]
 sec = [s for s in rest.split("\n\n") if s]
 print("header_vc=%s section=%s first=%s older=%s other=%s chars=%d" % (vc, "yes" if rest.startswith(want + "\n") else "no" if not rest else "other",
     "yes" if sys.argv[3] and sys.argv[3] in rest else "no", "yes" if "an older fix" in rest else "no", "yes" if ("## 0.9" in rest or "---" in rest or "upstream text" in rest or "## 2.9.4" in rest) else "no", len(rest)))' "$R/fake/post.json" "$nv" "$(sed -n "/^### Fork fixes after $nv\$/,/^\* /p" "$R/seed/CHANGELOG.md" | tail -n 1)" 2>&1)
+            [ "$mode" = notes_big ] && nb=$(python3 -I -c 'import json, sys
+rest = json.load(open(sys.argv[1]))["body"].partition("\n\n")[2]; e = len(json.dumps(rest)) - 2
+print("section=%s cut=%s" % ("yes" if rest.startswith("### Fork fixes after 1.0-ci4\n\n* a fix\n") else "no", "yes" if 59000 < e <= 60000 else "no:%d" % e))' "$R/fake/post.json" 2>&1)
             echo "$mode: rc=$rc $nb" ;;
         *) echo "$mode: rc=$rc posts=$(cat "$R/fake/calls" 2>/dev/null | grep -c '^POST /api/v1/repos/o/r/releases$') update_json_vc=$uj zip_vc=$(unzip -p "$R/fake/asset" module.prop 2>/dev/null | sed -n 's/^versionCode=//p')" ;;
     esac

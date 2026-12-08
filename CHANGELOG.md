@@ -92,6 +92,7 @@ Google Pay with the tunnel on (opt-in), bounded host-name lookups, speed test fi
 
 * **Import: two files that come out with the same tunnel name no longer replace each other** - names keep only letters, digits, `. _ -` and at most 40 characters, so `a+b.conf` and `a=b.conf` (or `x/BG.conf` and `y/BG.conf` in one zip) both became the tunnel `a_b`: the second file replaced the first one in the same import, and the import still counted two. Now the first one is imported and the other is skipped, with the reason in the message and the Log. A tunnel that existed before the import is still replaced. Restore works the same way
 * **Log: a restore writes one line** - the line *restore from ... - N imported, M skipped* also took in the line of every restored file, so it ran over several log lines, and the ones after the first had no date or level. It now carries the two counts only
+* **Release pipeline: a long changelog section no longer stops the release** - the section was cut at 60000 characters, but it goes to the forge escaped (a non-ASCII character takes 6), and Linux refuses one argument over 128 KiB: a section with many such characters failed the release before anything was published. It is now cut where it would take more than 60000 characters escaped
 
 ---
 
