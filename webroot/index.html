@@ -1024,10 +1024,11 @@ let _pollAgain_res = null;
 async function toggleTunnel(cb, name) {
   const sw = cb.closest('.sw'); sw.classList.add('busy'); _tunBusy = true;
   try {
+    // the state after up, its status reason in words as the banner has it
     const r = parseKV(await ctl(cb.checked ? 'up ' + q(name) : 'down', 30000));
     if (r.ok !== '1') toast(r.error || 'Failed', 'err');
     else if (!cb.checked) toast('Tunnel off - normal connection', 'ok');
-    else toast(r.state === 'up' ? name + ' connected' : name + ': ' + (r.state === 'handshaking' ? 'connecting…' : r.state + (r.reason ? ' (' + r.reason + ')' : '')), r.state === 'up' || r.state === 'handshaking' ? 'ok' : 'err');
+    else toast(r.state === 'up' ? name + ' connected' : name + ': ' + (r.state === 'handshaking' ? 'connecting…' : r.state + (r.reason ? ' (' + (r.state === 'error' ? reasonText(r.reason) : r.reason.replace(/_/g, ' ')) + ')' : '')), r.state === 'up' || r.state === 'handshaking' ? 'ok' : 'err');
   } finally { sw.classList.remove('busy'); _tunBusy = false; _tunSig = ''; await poll(); }
 }
 async function delTunnel(b, name) {

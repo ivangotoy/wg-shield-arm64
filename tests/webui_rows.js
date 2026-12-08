@@ -228,6 +228,25 @@ process.on('exit', () => { if (!asyncDone) { console.log('  FAIL the openExt che
     check('import, a long reason: cut short', got.length === 1 && got[0].length < 200 && got[0].startsWith('err Nothing imported: 1 skipped (c: xxx') && got[0].endsWith('…) [8s+]'));
     ctx.ctl = ctlI;
   }
+  // switching a tunnel on: the toast gives the state's reason in words,
+  // not the status token (error reasons as the banner has them)
+  {
+    const ctlT = ctx.ctl, pollT = ctx.poll;
+    let upOut = '';
+    ctx.ctl = async () => upOut; ctx.poll = async () => {};
+    const sw = { classList: { add() {}, remove() {} } };
+    const up = async (o) => { upOut = o; toasts.length = 0; await vm.runInContext('toggleTunnel', ctx)({ checked: true, closest: () => sw }, 'wg-X'); return toasts.map(t => t[1] + ' ' + t[0]); };
+    for (const [out, want] of [
+      ['ok=1\nstate=error\nreason=endpoint_needs_ipv6\n', 'err wg-X: error (the server address is IPv6 - this network has no IPv6, or IPv6 is off on this phone)'],
+      ['ok=1\nstate=error\nreason=invalid_tunnel: Endpoint has no host\n', 'err wg-X: error (the tunnel file is invalid: Endpoint has no host)'],
+      ['ok=1\nstate=down\nreason=no_handshake\n', 'err wg-X: down (no handshake)'],
+      ['ok=1\nstate=up\n', 'ok wg-X connected'],
+    ]) {
+      const got = await up(out);
+      check(`tunnel on, ${out.split('\n').slice(1, 3).join(' ')}: toast "${want.slice(0, 40)}…"`, got.length === 1 && got[0] === want);
+    }
+    ctx.ctl = ctlT; ctx.poll = pollT;
+  }
   ctx.document = doc; delete ctx.ksu;
 })().catch(e => check(`openExt checks: no exception (${e && e.message})`, false))
   .finally(() => { asyncDone = true; process.exit(fail ? 1 : 0); });
