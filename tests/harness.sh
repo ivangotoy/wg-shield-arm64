@@ -3673,6 +3673,60 @@ if want uninstall; then
     export WGS_IP="$REALIP"
 fi
 
+if want key_leak; then
+    echo "key_leak: no private, preshared or header protection key in the commands' output, the log or a state file"
+    reset_state
+    KPRIV=KqKqKqKqKqKqKqKqKqKqKqKqKqKqKqKqKqKqKqKqKqA=
+    KPSK=PsPsPsPsPsPsPsPsPsPsPsPsPsPsPsPsPsPsPsPsPsA=
+    KHPK=HpHpHpHpHpHpHpHpHpHpHpHpHpHpHpHpHpHpHpHpHpA=
+    keys="${KPRIV#K}|$KPSK|$KHPK"           # the private key one character short too
+    # wg / awg show printing every key, with the labels the filter of ctl.sh
+    # diag names (the header protection key: awg only)
+    for t in wg awg; do
+        hpk=""; [ "$t" = awg ] && hpk="  header protection key: $KHPK"
+        cat > "$RUN/fake-$t" <<EOF
+#!/bin/sh
+case "\$1" in
+    --version) echo "$t-tools v1.0.0" ;;
+    show) printf '%s\n' "interface: \$2" "  public key: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=" "  private key: $KPRIV" "$hpk" "" "peer: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=" "  preshared key: $KPSK" "  endpoint: 203.0.113.90:51820" ;;
+esac
+EOF
+        chmod 755 "$RUN/fake-$t"
+    done
+    export WGS_WG="$RUN/fake-wg" WGS_AWG="$RUN/fake-awg"
+    conf "$WGS_DL/wg-KL-1.conf" 203.0.113.90:51820
+    sed -i "s#^PrivateKey = .*#PrivateKey = $KPRIV#; s#^Endpoint#PresharedKey = $KPSK\nEndpoint#" "$WGS_DL/wg-KL-1.conf"
+    conf "$WGS_DL/awg-KL-2.conf" 203.0.113.91:51820
+    sed -i "s#^PrivateKey = .*#PrivateKey = $KPRIV\nJc = 4\nHeaderProtectionKey = $KHPK#; s#^Endpoint#PresharedKey = $KPSK\nEndpoint#" "$WGS_DL/awg-KL-2.conf"
+    # a key one character short: refused, the message must not quote it
+    conf "$WGS_DL/bad-KL-3.conf" 203.0.113.92:51820
+    sed -i "s#^PrivateKey = .*#PrivateKey = ${KPRIV#K}#" "$WGS_DL/bad-KL-3.conf"
+    out=""
+    for c in "import wg-KL-1.conf" "import awg-KL-2.conf" "import bad-KL-3.conf" "list" "files" "up wg-KL-1" "status" "poll" "backup" "backupinfo" "restore"; do
+        [ -d "$STATE" ] && date +%s > "$STATE/fake_hs"
+        # shellcheck disable=SC2086 # the command and its argument
+        out="$out
+$(ctl $c 2>&1)"
+    done
+    check "both tunnels imported, the short key refused" "1 1 0" "$(printf '%s\n' "$out" | kv imported | head -n 3 | tr '\n' ' ' | sed 's/ $//')"
+    mkdir -p "$WGS_SYSNET/wgs0"
+    echo DEVTYPE=wireguard > "$WGS_SYSNET/wgs0/uevent"
+    d1=$(ctl diag 2>&1)
+    ctl up awg-KL-2 >/dev/null 2>&1; date +%s > "$STATE/fake_hs"; ctl status >/dev/null 2>&1
+    echo DEVTYPE=amneziawg > "$WGS_SYSNET/wgs0/uevent"
+    d2=$(ctl diag 2>&1)
+    check "diag shows the tool's output (wg, awg)" "1 1" "$(printf '%s\n' "$d1" | grep -c '^== wg (keys hidden)') $(printf '%s\n' "$d2" | grep -c '^== awg (keys hidden)')"
+    check "diag keeps the lines without a key" "1 1" "$(printf '%s\n' "$d1" | grep -c 'public key: BBBB') $(printf '%s\n' "$d2" | grep -c 'public key: BBBB')"
+    check "no key in the output of import, list, files, up, status, poll, backup, backupinfo, restore" 0 "$(printf '%s\n' "$out" | grep -cE "$keys")"
+    check "no key in diag (wg, awg)" "0 0" "$(printf '%s\n' "$d1" | grep -cE "$keys") $(printf '%s\n' "$d2" | grep -cE "$keys")"
+    check "no key in ctl log" 0 "$(ctl log 400 2>&1 | grep -cE "$keys")"
+    check "no key in any file of the module except the tunnel files" "" "$(grep -rlE "$keys" "$WGS_DATA" 2>/dev/null | grep -v "^$WGS_DATA/tunnels/[^/]*\.conf\$")"
+    check "tunnel files 600 in a 700 folder, the data folder 700" "600 600 700 700" "$(stat -c %a "$WGS_DATA/tunnels/wg-KL-1.conf" "$WGS_DATA/tunnels/awg-KL-2.conf" "$WGS_DATA/tunnels" "$WGS_DATA" | tr '\n' ' ' | sed 's/ $//')"
+    ctl down >/dev/null 2>&1
+    rm -rf "$WGS_SYSNET/wgs0" "$WGS_BACKUP_ROOT" "$RUN/fake-wg" "$RUN/fake-awg" "$WGS_DL"/*KL-*.conf
+    unset WGS_WG WGS_AWG
+fi
+
 echo
 echo "passed $PASS, failed $FAILN"
 [ "$FAILN" = 0 ]
