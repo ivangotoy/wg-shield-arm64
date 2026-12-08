@@ -73,6 +73,10 @@ Google Pay with the tunnel on (opt-in), bounded host-name lookups, speed test fi
 * **A tunnel imported again must answer a ping itself, also when the check runs before it is loaded** - importing the tunnel that is on under its name cleared its "answered a ping" mark, but the file is loaded only at the next check of the watchdog (up to 10 s later). A ping check in between still went through the old server, which answered, and marked the name again: the new server, if it drops pings, was taken for dead although it worked, restarted and, with the kill switch on, left blocking. A ping answer now counts only for the tunnel load it went through - not for a file imported again and not loaded yet, and not for a tunnel loaded while the ping ran (the WebUI's refresh can load it)
 * **Speed test: a tunnel switched on during the test is not loaded a second time with its key** - the test read which tunnel is on (its address and key) once at its start. A tunnel switched on while it ran (in the WebUI, or by the auto-switch) was then measured on the test's own interface with the same key as the running tunnel, which makes the server drop one of them, and the address of the tunnel that was on before was measured through the new one. The tunnel that is on is now read again for every server address
 
+### Fork fixes after 2.10-ci19
+
+* **Speed test: a tunnel imported again on another server while a test runs loses the old server's result** - an import (or a restore) during a speed test left the result alone and the test was to take care of it when it ended, but it never did: the tunnel stayed named on its old server's result, which the WebUI showed and the auto-switch ranked it by, and when it was one of the tested box's tunnels and not measured yet, its new file was loaded on the test interface against the old server address and that result was credited to the other tunnels there. A tunnel imported again on another server meanwhile is now left out of its old address's measurement, an address left without tunnels is not measured, and the test drops such a tunnel's old result when it saves its own
+
 ---
 
 ## 2.9.4

@@ -179,6 +179,10 @@ test_run() {
     settings_load; detect_net
     [ -n "$DEF" ] || { echo "ok=0"; echo "error=no network - connect to Wi-Fi or mobile data first"; return 1; }
     FAVLIST=$(fav_names)
+    # every tunnel file as it is now: one imported again while the test runs
+    # (import and restore do not wait for it) is found by its checksum at the
+    # end. Taken before the host-name lookups, which can wait for the lock
+    _sck=$(cksum "$TUNDIR"/*.conf 2>/dev/null)
     # group the box's tunnels by address: "address name" lines
     _spairs=""; _scnt=0
     for _stn in $(tun_names); do
@@ -206,7 +210,17 @@ test_run() {
     for _sa in $_sas; do
         _si=$((_si + 1))
         echo "$_sbox|$_si|$_stot|$_sa" > "$TEST_PROG"
-        _snames=$(printf '%s' "$_spairs" | awk -v a="$_sa" '$1 == a { print $2 }')
+        # the tunnels still on this address: one imported again on another
+        # server since the test began is not measured or named here (its new
+        # file's keys belong to that server); a host-name tunnel stays (its
+        # address is known only once looked up). None left: nothing to measure
+        _snames=""
+        for _stn in $(printf '%s' "$_spairs" | awk -v a="$_sa" '$1 == a { print $2 }'); do
+            tun_parse "$(tun_file "$_stn")" >/dev/null 2>&1 || continue
+            case "$_sa" in host:*) : ;; *) [ -n "$T_EPHOST" ] || [ "$T_EPIP" = "$_sa" ] || continue ;; esac
+            _snames="$_snames${_snames:+ }$_stn"
+        done
+        [ -n "$_snames" ] || continue
         # the tunnel that is on (its address, its key, does it carry
         # traffic), read for every address: one switched on during the test
         # (ctl.sh up, the auto-switch) is not loaded on wgt0 with its key
@@ -263,8 +277,15 @@ test_run() {
             nw && NF >= 6 { if ($1 in ex) $6 = $6 ex[$1]; print }' > "$TEST_FILE.tmp.$$" &&
         chmod 600 "$TEST_FILE.tmp.$$" && mv -f "$TEST_FILE.tmp.$$" "$TEST_FILE" && _ssaved=1
     [ "$_ssaved" = 1 ] || { rm -f "$TEST_FILE.tmp.$$"; wlog WARN "speed test: the results could not be saved"; }
+    # imported again while the test ran (test_moved left them to the test):
+    # a result of another address is not theirs any more
+    for _stn in $(cksum "$TUNDIR"/*.conf 2>/dev/null | { printf '%s\n' "$_sck"; echo "--"; cat; } |
+            awk '$0 == "--" { n = 1; next } !n { o[$0] = 1; next }
+                !($0 in o) { sub(/^[^ ]* [^ ]* /, ""); sub(/.*\//, ""); if (sub(/\.conf$/, "") && $0 ~ /^[A-Za-z0-9._-]+$/) print }'); do
+        tunnel_name_ok "$_stn" && tun_parse "$(tun_file "$_stn")" >/dev/null 2>&1 && _test_move "$_stn" "$T_EPIP"
+    done
     echo "ok=1"; echo "box=$_sbox"; echo "epoch=$_snow"; echo "addresses=$_stot"; echo "tunnels=$_scnt"
-    unset _sbox _sst _saa _sak _spairs _scnt _sa _sas _stot _snow _si _sres _snames _slist _spick _snew _stun _stn _ssaved
+    unset _sbox _sst _saa _sak _spairs _scnt _sa _sas _stot _snow _si _sres _snames _slist _spick _snew _stun _stn _ssaved _sck
 }
 
 # test_moved NAME ADDRESS - tunnel NAME was imported with the server address
@@ -272,10 +293,14 @@ test_run() {
 # names it (imported again on another server) is not its own any more - the
 # name goes from that line, a line left without names goes. A host-name
 # tunnel (no ADDRESS) keeps its result: its address is known only once it
-# is looked up. Not while a test runs: it writes the file when it ends
+# is looked up. Not while a test runs: it rewrites the file when it ends,
+# and then does this itself for every tunnel imported meanwhile (test_run)
 test_moved() {
-    [ -n "$2" ] && [ -f "$TEST_FILE" ] || return 0
     test_running && return 0
+    _test_move "$1" "$2"
+}
+_test_move() {
+    [ -n "$2" ] && [ -f "$TEST_FILE" ] || return 0
     awk -F'|' -v n="$1" -v a="$2" 'NF >= 6 && $1 != a { m = split($6, x, ","); for (i = 1; i <= m; i++) if (x[i] == n) f = 1 } END { exit !f }' "$TEST_FILE" || return 0
     awk -F'|' -v n="$1" -v a="$2" 'BEGIN { OFS = "|" }
         NF >= 6 && $1 != a { m = split($6, x, ","); k = ""

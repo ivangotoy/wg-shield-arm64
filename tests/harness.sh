@@ -3545,6 +3545,40 @@ if want speed_moved; then
     check "the moved tunnel untested, the other keeps the result, also imported again on its server; both moved: no line left" "1 1 50000 90000 1 0" "$b $(grep -c . "$WGS_DATA/speedtest")"
 fi
 
+if want speed_reimport; then
+    echo "speed_reimport: a tunnel imported again on another server while a speed test runs loses the old server's result"
+    reset_state
+    conf "$WGS_DL/wg-RI-1.conf" 203.0.113.181:51820
+    conf "$WGS_DL/wg-RI-2.conf" 203.0.113.182:51820; conf "$WGS_DL/wg-RI-3.conf" 203.0.113.182:51820
+    conf "$WGS_DL/wg-RI-4.conf" 203.0.113.183:51820; conf "$WGS_DL/wg-XO-1.conf" 203.0.113.189:51820
+    for n in RI-1 RI-2 RI-3 RI-4 XO-1; do ctl import "wg-$n.conf" >/dev/null; done
+    # an earlier test of another box
+    echo "203.0.113.189|5|30|ok|$(date +%s)|wg-XO-1" > "$WGS_DATA/speedtest"
+    mkdir -p "$RUN/ri"; date +%s > "$STATE/fake_test_hs"
+    conf "$RUN/ri/wg-RI-2.conf" 203.0.113.187:51820; conf "$RUN/ri/wg-RI-4.conf" 203.0.113.188:51820
+    conf "$RUN/ri/wg-XO-1.conf" 203.0.113.190:51820
+    # ping through wgt0: the first one (the first server address of the box)
+    # imports three tunnels again on other servers meanwhile - one of the
+    # box sharing an address with another, the only one of an address, and
+    # one of another box; every ping answers
+    cat > "$RUN/ri/ping" <<EOF
+#!/bin/sh
+if [ ! -f "$RUN/ri/moved" ]; then
+    : > "$RUN/ri/moved"
+    for f in wg-RI-2 wg-RI-4 wg-XO-1; do $TSH "$MOD/ctl.sh" import "$RUN/ri/\$f.conf" >/dev/null 2>&1; done
+fi
+echo "rtt min/avg/max/mdev = 1.0/9.0/9.0/1.0 ms"
+exit 0
+EOF
+    chmod 755 "$RUN/ri/ping"
+    out=$(WGS_PING="$RUN/ri/ping" WGS_TEST_HS_MAX=2 ctl test RI 2>&1)
+    check "the three imported again during the test" "1 1 1" "$(grep -c '203.0.113.187' "$WGS_DATA/tunnels/wg-RI-2.conf") $(grep -c '203.0.113.188' "$WGS_DATA/tunnels/wg-RI-4.conf") $(grep -c '203.0.113.190' "$WGS_DATA/tunnels/wg-XO-1.conf")"
+    check "results: the old servers name none of them, the shared address only the tunnel still on it" "203.0.113.181|ok|wg-RI-1 203.0.113.182|ok|wg-RI-3 " "$(cut -d'|' -f1,4,6 "$WGS_DATA/speedtest" | sort | tr '\n' ' ')"
+    check "the test's own lines: no measurement of an address left without tunnels" "2 1" "$(echo "$out" | grep -c '^r=') $(echo "$out" | grep -c '^r=203.0.113.182|.*|wg-RI-3|ok$')"
+    rm -rf "$RUN/ri" "$STATE/fake_test_hs"
+    reset_state
+fi
+
 if want notify_test; then
     echo "notify_test: the test notification is judged by its post, not by the log's last line"
     mkdir -p "$RUN/nt"
