@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
 # Generic KernelSU module release pipeline (identical in every module repo).
 #
-#   module-ci.sh build <workdir>    no forge token: merge upstream, build the zip
-#                                   (the build runs as an unprivileged user)
+#   module-ci.sh build <workdir>    no forge token: check that main holds upstream,
+#                                   build the zip (as an unprivileged user)
 #   module-ci.sh release <workdir>  forge token: version + updateJson into the zip,
 #                                   draft -> upload -> download back and verify ->
-#                                   push merge -> publish -> commit update.json
+#                                   publish -> commit update.json
 # The release step runs this script and the config as fetched from the dispatched
 # commit, never the copies in the build workspace. Any failure before publish
 # deletes the draft (one whose create reply was lost: found by its exact tag in
-# the draft list, deleted only when it is the one match). The merge with
-# upstream is pushed to main right before the publish call, so a failure before
-# that push pushes nothing, and a failed publish leaves the merge on main
-# (without a release).
+# the draft list, deleted only when it is the one match). Upstream is never
+# merged here: the build stops when upstream has commits the dispatched commit
+# does not hold (merge and review them in main first), so a release ships only
+# what main holds.
 #
 # Per-repo settings: .forgejo/module-ci.conf (sourced shell)
-#   UPSTREAM_URL, UPSTREAM_BRANCH   upstream merged into main ("" = none)
+#   UPSTREAM_URL, UPSTREAM_BRANCH   upstream that main must hold already ("" = none)
 #   ZIP_PREFIX                      release zip name prefix
 #   VERSION_CODE_FLOOR              lowest versionCode allowed to release
 #   VERSION_CODE_OFFSET             added to the built versionCode (default 0); a result at or
@@ -23,13 +23,11 @@
 #                                   published releases) becomes that one + 1
 #   UPDATE_JSON_PATH                update.json path in main (default .forgejo/update.json)
 #   SYNC_ROOT_PROP                  fork-owned module.prop in main kept at the released version
-#                                   (an upstream merge that conflicts only in its version= /
-#                                   versionCode= lines or in UPDATE_JSON_PATH keeps main's side)
 #                                   (with an upstream, the release is named after upstream's
 #                                   version, not after this file's last release)
 #   CHANGELOG_PATH                  changelog file in the tree ("" = none)
 #   build()                         runs in the tree, leaves the module zip at "$OUT/module.zip"
-#   prebuilt()                      instead of merge + build: puts an upstream release zip at
+#   prebuilt()                      instead of build: puts an upstream release zip at
 #                                   "$OUT/module.zip" and a one-line source note in "$OUT/upstream-desc"
 #   release_files()                 optional, release step: writes extra fork-only files for the
 #                                   update.json commit (in-app update feeds) and lists them in
@@ -57,60 +55,13 @@ jget() { python3 -I -c 'import json,sys;d=json.load(sys.stdin)
 for k in sys.argv[1].split("."): d=d[int(k)] if k.isdigit() else d[k]
 print(d)' "$1"; }
 pack_paths() { (cd "$WORK" && zip -qr9 -X "$OUT/module.zip" "$@" -x '*/.gitkeep'); }
-# $OUT as a folder of its own, not a link the build user or a merged tree put in its place
+# $OUT as a folder of its own, not a link the build user or the tree put in its place
 out_dir() { if [ -L "$OUT" ] || [ ! -d "$OUT" ]; then die "$OUT is not a directory"; fi; }
 # build step, as root after the build user ran: desc never through a link it planted
 put_desc() {
     if [ -f "$OUT/upstream-desc" ] && [ ! -L "$OUT/upstream-desc" ]; then DESC="$(head -n1 "$OUT/upstream-desc")"; fi
     rm -f "$OUT/desc"
     printf '%s\n' "$DESC" > "$OUT/desc"
-}
-# ci_merge_tree OURS THEIRS - the tree of merging THEIRS into OURS, as git merges it. A
-# conflict only in what the release commit writes is resolved to OURS' side:
-# UPDATE_JSON_PATH as a whole, and in SYNC_ROOT_PROP the version= / versionCode= lines
-# (the file is merged again with both sides' and the base's lines set to OURS' values, so
-# THEIRS' other changes to it stay). Prints nothing and fails on any other conflict, and
-# on a SYNC_ROOT_PROP conflict when OURS and THEIRS have several merge bases. The build
-# step merges with it, the release step checks the built merge against it.
-ci_merge_tree() {
-    local out tree mb tmp f mode blob v vc e rc=0 mrc=0
-    out="$(git merge-tree --write-tree --no-messages --name-only "$1" "$2")" || mrc=$?
-    if [ "$mrc" = 0 ]; then printf '%s\n' "$out" | head -n1; return 0; fi
-    # 1 = conflicts; anything else is no merge at all (an older git refuses --write-tree)
-    if [ "$mrc" != 1 ]; then log "git merge-tree --write-tree failed (exit $mrc; it needs git 2.38 or newer)"; return 1; fi
-    tree="$(printf '%s\n' "$out" | head -n1)"
-    [[ "$tree" =~ ^[0-9a-f]{40}$ ]] || return 1
-    tmp="$(mktemp -d)" || return 1
-    GIT_INDEX_FILE="$tmp/index" git read-tree "$tree" || rc=1
-    while [ "$rc" = 0 ] && IFS= read -r f; do
-        [ -n "$f" ] || continue
-        mode="$(git ls-tree "$1" -- "$f" | cut -d' ' -f1)"
-        case "$mode" in 100644|100755) ;; *) rc=1; break ;; esac
-        if [ "$f" = "$UPDATE_JSON_PATH" ]; then
-            blob="$(git rev-parse "$1:$f")" || { rc=1; break; }
-        elif [ -n "$SYNC_ROOT_PROP" ] && [ "$f" = "$SYNC_ROOT_PROP" ]; then
-            # one merge base only: with several (criss-cross merges) git merges against their
-            # merge, and the file merged here would depend on which one git happens to name
-            mb="$(git merge-base --all "$1" "$2")" || { rc=1; break; }
-            if [ "$(printf '%s\n' "$mb" | grep -c .)" != 1 ]; then
-                log "several merge bases (criss-cross merges): $f is not merged keeping main's side by itself"
-                rc=1; break
-            fi
-            if ! { git show "$1:$f" > "$tmp/ours" && git show "$mb:$f" > "$tmp/base" && git show "$2:$f" > "$tmp/theirs"; }; then rc=1; break; fi
-            v="$(prop_get version "$tmp/ours")"; vc="$(prop_get versionCode "$tmp/ours")"; e=""
-            [ -z "$v" ] || e="s|^version=.*|version=$(sedq "$v")|;"
-            [ -z "$vc" ] || e="$e s|^versionCode=.*|versionCode=$(sedq "$vc")|"
-            sed -i -E "$e" "$tmp/base" "$tmp/theirs" || { rc=1; break; }
-            git merge-file -q -p "$tmp/ours" "$tmp/base" "$tmp/theirs" > "$tmp/merged" || { rc=1; break; }
-            blob="$(git hash-object -w "$tmp/merged")" || { rc=1; break; }
-        else
-            rc=1; break
-        fi
-        GIT_INDEX_FILE="$tmp/index" git update-index --cacheinfo "$mode,$blob,$f" || rc=1
-    done < <(printf '%s\n' "$out" | tail -n +2 | LC_ALL=C sort -u)
-    if [ "$rc" = 0 ]; then tree="$(GIT_INDEX_FILE="$tmp/index" git write-tree)" || rc=1; fi
-    rm -rf "$tmp"
-    [ "$rc" = 0 ] && printf '%s\n' "$tree"
 }
 load_conf() {
     UPSTREAM_URL="" UPSTREAM_BRANCH="" ZIP_PREFIX="${REPOSITORY#*/}" VERSION_CODE_FLOOR=0 VERSION_CODE_OFFSET=0
@@ -130,35 +81,23 @@ if [ "$MODE" = build ]; then
     rm -rf "$OUT"; mkdir -p "$OUT"
     git checkout -q -B main "$BASE_SHA"
     printf '.ci-out/\n.ci-home/\n' >> .git/info/exclude
-    SRC_SHA="$BASE_SHA" UP_SHA="" DESC=""
+    DESC=""
     if ! declare -F prebuilt >/dev/null && [ -n "$UPSTREAM_URL" ]; then
-        log "merging $UPSTREAM_URL $UPSTREAM_BRANCH"
+        # upstream's commits reach a release only through main, merged and reviewed
+        # by hand: one that main does not hold yet stops the build
+        log "checking $UPSTREAM_URL $UPSTREAM_BRANCH"
         git fetch -q "$UPSTREAM_URL" "$UPSTREAM_BRANCH"
         UP_SHA="$(git rev-parse FETCH_HEAD)"
         UP_NAME="${UPSTREAM_URL#https://github.com/}"; UP_NAME="${UP_NAME%.git}"
-        if git merge-base --is-ancestor "$UP_SHA" HEAD; then
-            log "upstream $UP_SHA already merged"
-        else
-            MSG="Merge $UP_NAME $UPSTREAM_BRANCH ${UP_SHA:0:12}"
-            if ! git merge -q --no-ff --no-edit -m "$MSG" "$UP_SHA"; then
-                # a conflict only in the lines the release commit writes: main's side (ci_merge_tree)
-                git merge --abort
-                TREE="$(ci_merge_tree "$BASE_SHA" "$UP_SHA")" || die "merge conflict with upstream $UP_SHA: resolve by hand"
-                git checkout -q -B main "$(git commit-tree "$TREE" -p "$BASE_SHA" -p "$UP_SHA" -m "$MSG")"
-                log "merge conflict only in the release-written lines: main's side kept"
-            fi
-        fi
-        SRC_SHA="$(git rev-parse HEAD)"
+        git merge-base --is-ancestor "$UP_SHA" HEAD ||
+            die "upstream $UP_NAME $UPSTREAM_BRANCH has new commits (${UP_SHA:0:12}): merge and review them in main first (main ${BASE_SHA:0:12})"
+        log "upstream $UP_SHA already merged"
         DESC="$UP_NAME@$UPSTREAM_BRANCH ${UP_SHA:0:12}"
     fi
     out_dir
-    # a merged tree may track links in .ci-out: root writes fresh files, never through one
-    rm -f "$OUT/merge.bundle" "$OUT/src"
-    [ "$SRC_SHA" = "$BASE_SHA" ] || git bundle create -q "$OUT/merge.bundle" "$BASE_SHA..main"
-    printf '%s\n%s\n' "$SRC_SHA" "$UP_SHA" > "$OUT/src"
     mkdir -p "$WORK/.ci-home"
     chown -R "$BUILD_UID:$BUILD_UID" "$WORK" "$OUT"
-    log "building $SRC_SHA as uid $BUILD_UID"
+    log "building $BASE_SHA as uid $BUILD_UID"
     # The build user gets exactly the variables below. The signing secrets go by environment only,
     # never as argv (an `env -i NAME=value` argv is readable in /proc by other local users): take
     # the export off every other variable (not unset: the caller may export a name this script uses,
@@ -254,39 +193,22 @@ load_conf "$REL/module-ci.conf"
 
 # build results are data owned by the build user: regular files only, checked before use
 regular() { [ -f "$1" ] && [ ! -L "$1" ] || die "$1 is not a regular file"; }
-out_dir; regular "$OUT/src"; regular "$OUT/desc"; regular "$OUT/module.zip"
-{ read -r SRC_SHA; read -r UP_SHA; } < "$OUT/src"
+out_dir; regular "$OUT/desc"; regular "$OUT/module.zip"
 DESC="$(head -c 200 "$OUT/desc" | head -n1 | tr -cd '[:print:]')"
-[[ "$SRC_SHA" =~ ^[0-9a-f]{40}$ ]] || die "bad source sha"
-# upstream's tip, kept by sha: the bundle fetch below rewrites FETCH_HEAD
-MERGES=0 UP_TIP=""; ! declare -F prebuilt >/dev/null && [ -n "$UPSTREAM_URL" ] && MERGES=1
-if [ "$MERGES" = 1 ]; then git fetch -q "$UPSTREAM_URL" "$UPSTREAM_BRANCH"; UP_TIP="$(git rev-parse FETCH_HEAD)"; fi
-BUILT_MERGE=0
-if [ "$SRC_SHA" != "$BASE_SHA" ]; then
-    BUILT_MERGE=1
-    [[ "$UP_SHA" =~ ^[0-9a-f]{40}$ ]] || die "bad upstream sha"
-    git merge-base --is-ancestor "$UP_SHA" "$UP_TIP" || die "$UP_SHA is not on upstream $UPSTREAM_BRANCH"
-    regular "$OUT/merge.bundle"
-    git fetch -q "$OUT/merge.bundle" "main:refs/ci/merge"
-    [ "$(git rev-parse refs/ci/merge)" = "$SRC_SHA" ] || die "bundle tip differs from the built sha"
-    [ "$(git rev-parse "$SRC_SHA^1") $(git rev-parse "$SRC_SHA^2")" = "$BASE_SHA $UP_SHA" ] || die "merge parents differ"
-    [ "$(ci_merge_tree "$BASE_SHA" "$UP_SHA")" = "$(git rev-parse "$SRC_SHA^{tree}")" ] || die "merge tree differs"
-    [ -z "$(git log --format=%B -1 "$SRC_SHA" | grep -iE 'co-authored|generated')" ] || die "trailer in merge message"
-fi
+# the build made the dispatched commit itself (no merge): nothing the build user wrote
+# names what is released
+SRC_SHA="$BASE_SHA"
+UPS=0 UP_TIP=""; ! declare -F prebuilt >/dev/null && [ -n "$UPSTREAM_URL" ] && UPS=1
+if [ "$UPS" = 1 ]; then git fetch -q "$UPSTREAM_URL" "$UPSTREAM_BRANCH"; UP_TIP="$(git rev-parse FETCH_HEAD)"; fi
 # the code's version: main's SYNC_ROOT_PROP names the last release (the release commit
 # writes it), so with an upstream merged into main the version is upstream's, read at the
-# newest upstream commit in the built tree (not from src: the build user can write it).
-# A built merge: its upstream parent, checked above. Else the merge base with upstream's
-# tip; upstream may have moved since the build and merged a commit of main, and with
-# several merge bases git names one by commit time: then the release stops (a new run
-# merges the new tip and takes the first way)
+# newest upstream commit main holds: the merge base with upstream's tip. Upstream may
+# have moved since the build and merged a commit of main, and with several merge bases
+# git names one by commit time: then the release stops
 UP_VERSION=""
-if [ "$MERGES" = 1 ] && [ -n "$SYNC_ROOT_PROP" ]; then
-    if [ "$BUILT_MERGE" = 1 ]; then UP_BASE=$UP_SHA
-    else
-        UP_BASE="$(git merge-base --all "$UP_TIP" "$SRC_SHA" || true)"
-        [ "$(printf '%s\n' "$UP_BASE" | grep -c .)" -le 1 ] || die "upstream $UPSTREAM_BRANCH has several merge bases with $SRC_SHA (it moved during the run): dispatch the release again"
-    fi
+if [ "$UPS" = 1 ] && [ -n "$SYNC_ROOT_PROP" ]; then
+    UP_BASE="$(git merge-base --all "$UP_TIP" "$SRC_SHA" || true)"
+    [ "$(printf '%s\n' "$UP_BASE" | grep -c .)" -le 1 ] || die "upstream $UPSTREAM_BRANCH has several merge bases with $SRC_SHA (it moved during the run): dispatch the release again"
     if [ -n "$UP_BASE" ] && git show "$UP_BASE:$SYNC_ROOT_PROP" > "$REL/up.prop" 2>/dev/null; then
         UP_VERSION="$(prop_get version "$REL/up.prop")"
     fi
@@ -416,11 +338,7 @@ curl -sSL --connect-timeout 30 --max-time 600 --fail-with-body -H "@$AUTH_H" -o 
 [ "$(sha "$REL/back.zip")" = "$ZIP_SHA" ] || die "downloaded asset sha256 differs"
 unzip -tq "$REL/back.zip" >/dev/null || die "downloaded asset fails zip test"
 
-# push the merge (fast-forward only), publish at the built commit
-if [ "$SRC_SHA" != "$BASE_SHA" ]; then
-    log "pushing merge $SRC_SHA"
-    git_auth push -q origin "$SRC_SHA:refs/heads/main" || die "push of the merge failed (main moved?)"
-fi
+# publish at the built commit
 REQ="$(python3 -I -c 'import json,sys;print(json.dumps({"draft":False,"target_commitish":sys.argv[1]}))' "$SRC_SHA")"
 api PATCH "/releases/$RELEASE_ID" -H 'Content-Type: application/json' -d "$REQ" >/dev/null
 PUBLISHED=1

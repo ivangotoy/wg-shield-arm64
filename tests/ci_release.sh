@@ -25,49 +25,29 @@
 #                 not even looked at
 #   out_link      the build left .ci-out as a link to another folder that
 #                 holds valid build results: refused before any forge call
+#   src_planted   the build user left .ci-out/src naming another commit and a
+#                 merge.bundle: neither is read, the dispatched commit is released
 #   links_desc    the build step (mode build: setpriv and chown are stubs,
 #                 the build user's bash runs as this user) after a build()
 #                 that links upstream-desc to one file and desc to another:
 #                 neither is read or written through the link
 #   links_out     the same, the build() puts a link to another folder in
 #                 place of .ci-out: refused, nothing written there
-#   links_merge   the same, the merged upstream tracks .ci-out as a link to
-#                 another folder: refused, nothing written there
-#   links_merge_in    the same, the merged upstream tracks .ci-out/src and
-#                 .ci-out/merge.bundle as links to files: not written through
 #   up_version    main has merged an upstream whose module.prop names a newer
 #                 version than main's (whose version lines the release commit
 #                 writes): the release is named after upstream's version, the
 #                 versionCode is main's + VERSION_CODE_OFFSET as always
-#   up_version_merge  the same main, the build step merged one more upstream
-#                 commit: the version is read at that commit, the merge pushed
 #   build_fail    the same, build() fails: the job fails, and the build user's
 #                 processes are still killed (the stub records the kill)
-#   resolve_ok    the build step merges an upstream that bumped version,
-#                 versionCode, name and update.json: the conflict in the lines
-#                 the release commit writes keeps main's side, upstream's name
-#                 stays; the release passes its check, named after upstream
-#   resolve_other the same, plus a conflict in another file: the build stops
-#   resolve_prop  the same, plus a conflict in another line of module.prop:
-#                 the build stops
-#   resolve_tamper    resolve_ok's merge replaced by one with another tree
-#                 (upstream's version lines): refused before any forge call
-#   resolve_crisscross  main and upstream merged each other, so they have
-#                 two merge bases, and conflict in module.prop: the build
-#                 stops and says why
-#   old_git       resolve_ok's merge with a git that refuses `merge-tree
-#                 --write-tree` (before 2.38): the build stops, the log
-#                 names the git version needed
-#   push_reject   resolve_ok's build, the forge refuses the merge push: the
-#                 draft is deleted, nothing published, main unmoved
-#   json_reject   the same, the forge refuses only the update.json commit
-#                 after the publish: the release stays, the job fails
+#   up_new        upstream has a commit main does not hold: the build stops
+#                 before build() runs, nothing merged, no zip
+#   up_merged     main merged upstream by hand: the build passes, the release is
+#                 named after upstream's version and published at the dispatched
+#                 commit, main gains only the update.json commit
+#   json_reject   the same, the forge refuses only the update.json commit after
+#                 the publish: the release stays, the job fails
 #   build_env     the build step run with a token and another variable in
 #                 its environment: build() sees neither, the listed ones it does
-#   up_moved      resolve_ok's build, then upstream merges main's commit before
-#                 the release step fetches it (two merge bases, upstream's
-#                 commits older): the release is named after the built merge's
-#                 upstream parent, not after the base git names by date
 #   up_moved_base main had merged upstream already (no merge built), upstream
 #                 then merges an older commit of main: two merge bases, the
 #                 release stops before any forge call
@@ -261,13 +241,13 @@ exec "$(command -v git)" "\$@"
 EOF
 chmod 755 "$D/bin/git"
 
-for mode in upload_fail patch_lost patch_refused ok post_lost post_lost_two post_lost_nolist post_lost_none after_publish out_link; do
+for mode in upload_fail patch_lost patch_refused ok post_lost post_lost_two post_lost_nolist post_lost_none after_publish out_link src_planted; do
     R="$D/$mode"; O="$R/work/.ci-out"; mkdir -p "$R/work" "$R/fake"
     if [ "$mode" = out_link ]; then mkdir -p "$R/elsewhere"; ln -s ../elsewhere "$O"; else mkdir -p "$O"; fi
-    # what the build step leaves: the built commit (no upstream merge), no
-    # upstream note, the module zip
-    printf '%s\n\n' "$BASE" > "$O/src"
+    # what the build step leaves: no upstream note, the module zip
     : > "$O/desc"
+    # src_planted: what an older build step wrote, now named by the build user
+    if [ "$mode" = src_planted ]; then printf '%040d\n%040d\n' 1 2 > "$O/src"; printf 'x\n' > "$O/merge.bundle"; fi
     git --git-dir="$BARE" show main:module.prop > "$R/module.prop"
     python3 -I -c 'import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
@@ -292,6 +272,7 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
             echo "ok_auth: api_noauth=$(grep -c '^[A-Z]* /api/.* auth=no$' "$R/fake/auth") anon_auth=$(grep -c '^GET /o/r/releases/download/.* auth=yes$' "$R/fake/auth") git=$(grep -c '^git [a-z]* auth=yes$' "$R/fake/auth") git_noauth=$(grep -c '^git [a-z]* auth=no$' "$R/fake/auth")" ;;
         after_publish) echo "$mode: rc=$rc delete=$del draft_gets=$(grep -c '^GET /api/v1/repos/o/r/releases/7$' "$R/fake/calls") token_in_argv=$tok" ;;
         out_link) echo "$mode: rc=$rc calls=$(cat "$R/fake/calls" 2>/dev/null | grep -c .)" ;;
+        src_planted) echo "$mode: rc=$rc target=$([ "$(cat "$R/fake/target" 2>/dev/null)" = "$BASE" ] && echo base || echo other) draft=$(cat "$R/fake/draft" 2>/dev/null)" ;;
         post_lost*) echo "$mode: rc=$rc deleted=$(sed -n 's#^DELETE /api/v1/repos/o/r##p' "$R/fake/calls" | tr '\n' ' ')posts=$(grep -c '^POST /api/v1/repos/o/r/releases$' "$R/fake/calls") token_in_argv=$tok" ;;
         *) echo "$mode: rc=$rc delete=$del token_in_argv=$tok main_moved=$([ "$head0" != "$(git --git-dir="$BARE" rev-parse main)" ] && echo yes || echo no)" ;;
     esac
@@ -301,14 +282,12 @@ done
 # own gitconfig), an upstream in a local folder. Main's module.prop holds the
 # last release's lines (1.0-ci2, versionCode 5); upstream moved on to 1.1
 # (versionCode 3) and main merged it keeping its own lines, as a hand merge
-# of the conflict does. The build note's upstream sha (src, the build user's
-# file) names the older upstream commit: it is not what the name comes from.
+# of the conflict does.
 U="$D/up_version"; mkdir -p "$U/work/.ci-out" "$U/fake"
 gu() { git -C "$1" -c user.name=Test -c user.email=test@example.invalid "${@:2}"; }
 git init -q -b main "$U/up"
 printf '%s\n' id=demo name=Demo version=1.0 versionCode=3 > "$U/up/module.prop"
 gu "$U/up" add -A; gu "$U/up" commit -q -m 'upstream 1.0'
-UP1=$(git -C "$U/up" rev-parse HEAD)
 git clone -q "$U/up" "$U/fork"
 mkdir -p "$U/fork/.forgejo"
 printf '%s\n' ZIP_PREFIX=demo VERSION_CODE_FLOOR=1 UPDATE_JSON_PATH=update.json SYNC_ROOT_PROP=module.prop \
@@ -324,7 +303,6 @@ git init -q --bare -b main "$U/forge.git"
 git -C "$U/fork" push -q "$U/forge.git" main
 UB=$(git -C "$U/fork" rev-parse HEAD)
 printf '[url "%s"]\n\tinsteadOf = %s/o/r.git\n' "$U/forge.git" "$FORGE" > "$U/gitconfig"
-printf '%s\n%s\n' "$UB" "$UP1" > "$U/work/.ci-out/src"
 : > "$U/work/.ci-out/desc"
 python3 -I -c 'import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
@@ -336,34 +314,6 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
 rc=$?
 uj=$(git --git-dir="$U/forge.git" show main:update.json | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d.get("version"), d.get("versionCode"))')
 echo "up_version: rc=$rc update_json=$uj $(git --git-dir="$U/forge.git" show main:module.prop | grep -E '^(version|versionCode)=' | tr '\n' ' ' | sed 's/ $//')"
-# up_version_merge: the same main, upstream gained a commit that leaves
-# module.prop alone; the build step merged it (merge commit, merge.bundle and
-# src made as module-ci.sh build makes them): the release takes the version at
-# that upstream commit too, and pushes the merge
-M="$D/up_version_merge"; mkdir -p "$M/work/.ci-out" "$M/fake"
-printf 'b\n' > "$U/up/b"; gu "$U/up" add b; gu "$U/up" commit -q -m 'upstream: b'
-UP3=$(git -C "$U/up" rev-parse HEAD)
-git init -q --bare -b main "$M/forge.git"
-git -C "$U/fork" push -q "$M/forge.git" main
-git clone -q "$M/forge.git" "$M/b"
-gu "$M/b" fetch -q "$U/up" main
-gu "$M/b" merge -q --no-ff --no-edit -m "Merge up main ${UP3:0:12}" FETCH_HEAD
-MS=$(git -C "$M/b" rev-parse HEAD)
-git -C "$M/b" bundle create -q "$M/work/.ci-out/merge.bundle" "$UB..main"
-printf '%s\n%s\n' "$MS" "$UP3" > "$M/work/.ci-out/src"
-: > "$M/work/.ci-out/desc"
-python3 -I -c 'import sys, zipfile
-with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
-    z.write(sys.argv[2], "module.prop")' "$M/work/.ci-out/module.zip" "$M/b/module.prop"
-printf '[url "%s"]\n\tinsteadOf = %s/o/r.git\n' "$M/forge.git" "$FORGE" > "$M/gitconfig"
-( cd "$M" && env PATH="$D/bin:$PATH" HOME="$D/home" TMPDIR="$D/tmp" GIT_CONFIG_GLOBAL="$M/gitconfig" GIT_CONFIG_NOSYSTEM=1 \
-    CI_FAKE="$M/fake" CI_FAKE_MODE=ok CI_FAKE_BARE="$M/forge.git" \
-    RELEASE_TOKEN="$(printf 'tok-%s' example)" SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$UB" RUN_NUMBER=3 \
-    bash "$S" release "$M/work" > "$M/log" 2>&1 )
-rc=$?
-uj=$(git --git-dir="$M/forge.git" show main:update.json | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d.get("version"), d.get("versionCode"))')
-echo "up_version_merge: rc=$rc update_json=$uj merge_on_main=$(git --git-dir="$M/forge.git" merge-base --is-ancestor "$MS" main 2>/dev/null && echo yes || echo no)"
-
 # the build step as root, after a build user that planted links: setpriv
 # runs only the build user's bash (as this user), and only with the options
 # that drop root (--reuid=1000 --regid=1000 --clear-groups), never `kill -9 -1`;
@@ -381,11 +331,10 @@ exit 0
 EOF
 printf '#!/bin/sh\nexit 0\n' > "$D/bin/chown"
 chmod 755 "$D/bin/setpriv" "$D/bin/chown"
-for mode in links_desc links_out links_merge links_merge_in build_fail; do
+for mode in links_desc links_out build_fail; do
     B="$D/$mode"; mkdir -p "$B/repo/.forgejo" "$B/other"
     printf 'secret-example\n' > "$B/secret"; printf 'victim-example\n' > "$B/victim"
     cp "$S" "$B/repo/.forgejo/module-ci.sh"
-    case "$mode" in links_merge*) printf 'UPSTREAM_URL=%s\nUPSTREAM_BRANCH=main\n' "$B/up" > "$B/repo/.forgejo/module-ci.conf" ;; esac
     cat >> "$B/repo/.forgejo/module-ci.conf" <<'EOF'
 build() {
     case "$WORK" in
@@ -400,19 +349,6 @@ EOF
     git -C "$B/repo" init -q -b main
     git -C "$B/repo" add -A
     git -C "$B/repo" -c user.name=Test -c user.email=test@example.invalid commit -q -m seed
-    if [ "$mode" = links_merge ]; then
-        git clone -q "$B/repo" "$B/up"
-        ln -s ../other "$B/up/.ci-out"
-        git -C "$B/up" add .ci-out
-        git -C "$B/up" -c user.name=Test -c user.email=test@example.invalid commit -q -m 'upstream: .ci-out as a link'
-    elif [ "$mode" = links_merge_in ]; then
-        git clone -q "$B/repo" "$B/up"
-        mkdir "$B/up/.ci-out"
-        ln -s ../../victim "$B/up/.ci-out/src"
-        ln -s ../../secret "$B/up/.ci-out/merge.bundle"
-        git -C "$B/up" add .ci-out
-        git -C "$B/up" -c user.name=Test -c user.email=test@example.invalid commit -q -m 'upstream: links in .ci-out'
-    fi
     : > "$B/setpriv.log"
     ( cd "$B" && env PATH="$D/bin:$PATH" SETPRIV_LOG="$B/setpriv.log" HOME="$D/home" TMPDIR="$D/tmp" GIT_CONFIG_GLOBAL="$D/gitconfig" GIT_CONFIG_NOSYSTEM=1 \
         SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$(git -C "$B/repo" rev-parse HEAD)" \
@@ -424,13 +360,11 @@ EOF
     echo "$mode: rc=$rc secret=$(head -n1 "$B/secret" | tr -cd '[:print:]') victim=$(head -n1 "$B/victim" | tr -cd '[:print:]') desc=$k desc_secret=$(cat "$d" 2>/dev/null | grep -c secret-example) other=$(find "$B/other" -mindepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
 done
 
-# resolve_*: the build step merges an upstream that bumped its version. A
-# conflict only in what the release commit writes (update.json, the version=
-# and versionCode= lines of module.prop) keeps main's side, upstream's other
-# changes stay; the release check repeats that resolution. Any other conflict
-# stops the build. Each scenario: up/ (upstream), repo/ (the fork, SCRIPT as
-# its module-ci.sh), forge.git (main = the fork before the merge).
-rs_repos() {  # rs_repos DIR KIND (ok | other | prop)
+# up_*: an upstream that moved on to 1.1 (versionCode, name and update.json
+# bumped, a new file b) after the fork released 1.0-ci2. Each scenario: up/
+# (upstream), repo/ (the fork, SCRIPT as its module-ci.sh), forge.git (main =
+# the fork).
+rs_repos() {  # rs_repos DIR
     git init -q -b main "$1/up"
     printf '%s\n' id=demo name=Demo version=1.0 versionCode=3 'description=Demo module' updateJson=https://up.example.invalid/update.json > "$1/up/module.prop"
     printf '{"version": "1.0"}\n' > "$1/up/update.json"; printf 'a\n' > "$1/up/a"
@@ -441,11 +375,9 @@ rs_repos() {  # rs_repos DIR KIND (ok | other | prop)
         SYNC_ROOT_PROP=module.prop 'build() { pack_paths module.prop a; }' > "$1/repo/.forgejo/module-ci.conf"
     sed -i "s|^version=.*|version=1.0-ci2|; s|^versionCode=.*|versionCode=5|; s|^updateJson=.*|updateJson=$FORGE/o/r/raw/branch/main/update.json|" "$1/repo/module.prop"
     printf '{"version": "1.0-ci2", "versionCode": 5}\n' > "$1/repo/update.json"
-    case "$2" in other) printf 'a fork\n' > "$1/repo/a" ;; prop) sed -i 's/^description=.*/description=Fork text/' "$1/repo/module.prop" ;; esac
     gu "$1/repo" add -A; gu "$1/repo" commit -q -m 'fork, release 1.0-ci2'
     sed -i 's/^name=.*/name=Demo Two/; s/^version=.*/version=1.1/; s/^versionCode=.*/versionCode=4/' "$1/up/module.prop"
     printf '{"version": "1.1"}\n' > "$1/up/update.json"; printf 'b\n' > "$1/up/b"
-    case "$2" in other) printf 'a upstream\n' > "$1/up/a" ;; prop) sed -i 's/^description=.*/description=Upstream text/' "$1/up/module.prop" ;; esac
     gu "$1/up" add -A; gu "$1/up" commit -q -m 'upstream 1.1'
     RS_BASE=$(git -C "$1/repo" rev-parse HEAD)
     git init -q --bare -b main "$1/forge.git"
@@ -462,88 +394,18 @@ rs_release() {  # rs_release DIR - the release step on the build's results
         RELEASE_TOKEN="$(printf 'tok-%s' example)" SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$RS_BASE" RUN_NUMBER=3 \
         bash "$S" release "$1/repo" > "$1/release.log" 2>&1 )
 }
-rs_prop() { git -C "$1/repo" show "HEAD:module.prop" 2>/dev/null | grep -E "^($2)=" | tr '\n' ' ' | sed 's/ $//'; }
-for mode in resolve_ok resolve_other resolve_prop resolve_tamper; do
-    R="$D/$mode"; mkdir -p "$R/fake"
-    case "$mode" in resolve_other) rs_repos "$R" other ;; resolve_prop) rs_repos "$R" prop ;; *) rs_repos "$R" ok ;; esac
-    rs_build "$R"; brc=$?
-    case "$mode" in
-        resolve_ok)
-            m=$(git -C "$R/repo" rev-parse HEAD)
-            rs_release "$R"; rrc=$?
-            uj=$(git --git-dir="$R/forge.git" show main:update.json | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d.get("version"), d.get("versionCode"))')
-            echo "$mode: build_rc=$brc $(rs_prop "$R" 'name|version|versionCode|description') fork_feed=$(rs_prop "$R" updateJson | grep -c "$FORGE") update_json_main=$(git -C "$R/repo" show HEAD:update.json 2>/dev/null | grep -c '1.0-ci2') b=$(git -C "$R/repo" cat-file -e HEAD:b 2>/dev/null && echo yes || echo no) release_rc=$rrc released=$uj merge_on_main=$(git --git-dir="$R/forge.git" merge-base --is-ancestor "$m" main 2>/dev/null && echo yes || echo no)" ;;
-        resolve_tamper)
-            # the merge on main carries upstream's version lines instead of main's:
-            # same parents, another tree; bundle and src made for it
-            if [ "$brc" = 0 ]; then
-                ti="$R/tamper.idx"; mt=$(git -C "$R/repo" rev-parse "HEAD^{tree}")
-                GIT_INDEX_FILE="$ti" git -C "$R/repo" read-tree "$mt"
-                bl=$(git -C "$R/up" show HEAD:module.prop | git -C "$R/repo" hash-object -w --stdin)
-                GIT_INDEX_FILE="$ti" git -C "$R/repo" update-index --cacheinfo "100644,$bl,module.prop"
-                tt=$(GIT_INDEX_FILE="$ti" git -C "$R/repo" write-tree)
-                tm=$(gu "$R/repo" commit-tree "$tt" -p "$RS_BASE" -p "$(git -C "$R/up" rev-parse HEAD)" -m "Merge up main")
-                git -C "$R/repo" update-ref refs/heads/main "$tm"
-                rm -f "$R/repo/.ci-out/merge.bundle"; git -C "$R/repo" bundle create -q "$R/repo/.ci-out/merge.bundle" "$RS_BASE..main"
-                printf '%s\n%s\n' "$tm" "$(git -C "$R/up" rev-parse HEAD)" > "$R/repo/.ci-out/src"
-            fi
-            rs_release "$R"; rrc=$?
-            echo "$mode: build_rc=$brc release_rc=$rrc calls=$(cat "$R/fake/calls" 2>/dev/null | grep -c .) refused=$(grep -c 'merge tree differs' "$R/release.log")" ;;
-        *) echo "$mode: build_rc=$brc stopped=$(grep -c 'merge conflict with upstream' "$R/build.log") main_at_base=$([ "$(git -C "$R/repo" rev-parse HEAD)" = "$RS_BASE" ] && echo yes || echo no) zip=$([ -f "$R/repo/.ci-out/module.zip" ] && echo yes || echo no)" ;;
-    esac
-done
-
-# resolve_crisscross: main and upstream merged each other (criss-cross), so
-# they have two best merge bases; then upstream bumped its version and set
-# its description back, main made another release. git merges against the
-# merge of both bases; one base alone gives another module.prop depending on
-# which one git names: the build stops instead of picking one
-R="$D/resolve_crisscross"; mkdir -p "$R"
-git init -q -b main "$R/up"
-printf '%s\n' id=demo name=Demo version=1.0 versionCode=3 'description=Upstream text' > "$R/up/module.prop"
-printf '{"version": "1.0"}\n' > "$R/up/update.json"
-gu "$R/up" add -A; gu "$R/up" commit -q -m 'upstream 1.0'
-git clone -q "$R/up" "$R/repo"
-mkdir -p "$R/repo/.forgejo"; cp "$S" "$R/repo/.forgejo/module-ci.sh"
-printf '%s\n' "UPSTREAM_URL=$R/up" UPSTREAM_BRANCH=main ZIP_PREFIX=demo VERSION_CODE_FLOOR=1 UPDATE_JSON_PATH=update.json \
-    SYNC_ROOT_PROP=module.prop 'build() { pack_paths module.prop; }' > "$R/repo/.forgejo/module-ci.conf"
-sed -i 's/^version=.*/version=1.0-ci2/; s/^versionCode=.*/versionCode=5/' "$R/repo/module.prop"
-gu "$R/repo" add -A; gu "$R/repo" commit -q -m 'fork, release 1.0-ci2'
-sed -i 's/^description=.*/description=Fork text/' "$R/repo/module.prop"; gu "$R/repo" commit -q -am 'fork: description'
-printf 'u\n' > "$R/up/u"; gu "$R/up" add u; gu "$R/up" commit -q -m 'upstream: u'
-B_UP=$(git -C "$R/up" rev-parse HEAD); B_FK=$(git -C "$R/repo" rev-parse HEAD)
-gu "$R/repo" fetch -q "$R/up" main; gu "$R/repo" merge -q --no-ff --no-edit "$B_UP"
-gu "$R/up" fetch -q "$R/repo" "$B_FK"; gu "$R/up" merge -q --no-ff --no-edit "$B_FK"
-sed -i 's/^name=.*/name=Demo Two/; s/^version=.*/version=1.1/; s/^versionCode=.*/versionCode=4/; s/^description=.*/description=Upstream text/' "$R/up/module.prop"
-gu "$R/up" commit -q -am 'upstream 1.1, description back'
-sed -i 's/^version=.*/version=1.0-ci3/; s/^versionCode=.*/versionCode=6/' "$R/repo/module.prop"
-gu "$R/repo" commit -q -am 'fork, release 1.0-ci3'
-RS_BASE=$(git -C "$R/repo" rev-parse HEAD)
-git init -q --bare -b main "$R/forge.git"; git -C "$R/repo" push -q "$R/forge.git" main
-printf '[url "%s"]\n\tinsteadOf = %s/o/r.git\n' "$R/forge.git" "$FORGE" > "$R/gitconfig"
+rs_merge() {  # rs_merge DIR - main merges upstream by hand (main's version lines kept) and pushes
+    gu "$1/repo" fetch -q "$1/up" main; gu "$1/repo" merge -q --no-ff --no-edit -s ours FETCH_HEAD
+    RS_BASE=$(git -C "$1/repo" rev-parse HEAD); git -C "$1/repo" push -q "$1/forge.git" main
+}
+R="$D/up_new"; mkdir -p "$R/fake"; rs_repos "$R"; : > "$R/setpriv.log"
 rs_build "$R"; brc=$?
-echo "resolve_crisscross: build_rc=$brc bases=$(git -C "$R/repo" merge-base --all "$RS_BASE" "$(git -C "$R/up" rev-parse HEAD)" | grep -c .) stopped=$(grep -c 'merge conflict with upstream' "$R/build.log") named=$(grep -c 'several merge bases' "$R/build.log") main_at_base=$([ "$(git -C "$R/repo" rev-parse HEAD)" = "$RS_BASE" ] && echo yes || echo no) zip=$([ -f "$R/repo/.ci-out/module.zip" ] && echo yes || echo no)"
-
-# old_git: resolve_ok's repos, built with a git that has no `merge-tree
-# --write-tree` (before 2.38; a fake git in a folder of its own, first on
-# PATH for this build only): the build stops and the log names the cause
-R="$D/old_git"; mkdir -p "$R/oldgit"; rs_repos "$R" ok
-printf '#!/bin/sh\ncase " $* " in *" merge-tree "*"--write-tree "*) echo "usage: git merge-tree <base-tree> <branch1> <branch2>" >&2; exit 129 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$R/oldgit/git"
-chmod 755 "$R/oldgit/git"
-( cd "$R" && env PATH="$R/oldgit:$D/bin:$PATH" SETPRIV_LOG="$R/setpriv.log" HOME="$D/home" TMPDIR="$D/tmp" GIT_CONFIG_GLOBAL="$R/gitconfig" GIT_CONFIG_NOSYSTEM=1 \
-    SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$RS_BASE" bash "$S" build "$R/repo" > "$R/build.log" 2>&1 )
-brc=$?
-echo "old_git: build_rc=$brc named=$(grep -c 'needs git 2.38' "$R/build.log") main_at_base=$([ "$(git -C "$R/repo" rev-parse HEAD)" = "$RS_BASE" ] && echo yes || echo no) zip=$([ -f "$R/repo/.ci-out/module.zip" ] && echo yes || echo no)"
-
-# push_reject / json_reject: resolve_ok's build (a merge to push), the forge
-# refuses a push (pre-receive hook of the local bare repo). push_reject: the
-# merge push before the publish - the draft is deleted, nothing published,
-# main unmoved. json_reject: only the update.json commit after the publish -
-# the release stays, the job fails
-for mode in push_reject json_reject; do
-    R="$D/$mode"; mkdir -p "$R/fake"; rs_repos "$R" ok; rs_build "$R"; brc=$?
-    if [ "$mode" = push_reject ]; then printf '#!/bin/sh\necho "rejected (example)" >&2\nexit 1\n' > "$R/forge.git/hooks/pre-receive"
-    else
+echo "up_new: build_rc=$brc refused=$(grep -c 'has new commits' "$R/build.log") builds=$(grep -c ' build-user ' "$R/setpriv.log") main_at_base=$([ "$(git -C "$R/repo" rev-parse HEAD)" = "$RS_BASE" ] && echo yes || echo no) zip=$([ -f "$R/repo/.ci-out/module.zip" ] && echo yes || echo no)"
+# up_merged / json_reject: main merged upstream by hand. json_reject: the forge
+# refuses only the update.json commit (pre-receive hook of the local bare repo)
+for mode in up_merged json_reject; do
+    R="$D/$mode"; mkdir -p "$R/fake"; rs_repos "$R"; rs_merge "$R"
+    if [ "$mode" = json_reject ]; then
         cat > "$R/forge.git/hooks/pre-receive" <<'EOF'
 #!/bin/sh
 while read -r old new ref; do
@@ -551,11 +413,15 @@ while read -r old new ref; do
 done
 exit 0
 EOF
+        chmod 755 "$R/forge.git/hooks/pre-receive"
     fi
-    chmod 755 "$R/forge.git/hooks/pre-receive"
-    m=$(git -C "$R/repo" rev-parse HEAD)
+    rs_build "$R"; brc=$?
     rs_release "$R"; rrc=$?
-    echo "$mode: build_rc=$brc release_rc=$rrc deleted=$(sed -n 's#^DELETE /api/v1/repos/o/r##p' "$R/fake/calls" | tr '\n' ' ')patches=$(grep -c '^PATCH ' "$R/fake/calls") merge_on_main=$(git --git-dir="$R/forge.git" merge-base --is-ancestor "$m" main 2>/dev/null && echo yes || echo no) update_json_main=$(git --git-dir="$R/forge.git" show main:update.json | grep -c '1.0-ci2')"
+    uj=$(git --git-dir="$R/forge.git" show main:update.json | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d.get("version"), d.get("versionCode"))')
+    case "$mode" in
+        up_merged) echo "$mode: build_rc=$brc release_rc=$rrc released=$uj target=$([ "$(cat "$R/fake/target" 2>/dev/null)" = "$RS_BASE" ] && echo base || echo other) main_parent=$([ "$(git --git-dir="$R/forge.git" rev-parse main^)" = "$RS_BASE" ] && echo base || echo other) desc=$(grep -c 'up@main' "$R/repo/.ci-out/desc")" ;;
+        *) echo "$mode: build_rc=$brc release_rc=$rrc deleted=$(sed -n 's#^DELETE /api/v1/repos/o/r##p' "$R/fake/calls" | tr '\n' ' ')patches=$(grep -c '^PATCH ' "$R/fake/calls") main_at_base=$([ "$(git --git-dir="$R/forge.git" rev-parse main)" = "$RS_BASE" ] && echo yes || echo no) update_json_main=$(git --git-dir="$R/forge.git" show main:update.json | grep -c '1.0-ci2')" ;;
+    esac
 done
 # build_env: the build user's environment holds only the listed variables:
 # a forge token or any other variable of the caller never reaches build()
@@ -571,19 +437,9 @@ rc=$?
 e="$B/repo/.ci-out/env.txt"
 echo "build_env: rc=$rc token=$(grep -c tok-example "$e") other=$(grep -c other-example "$e") server_url=$(grep -c "^SERVER_URL=$FORGE\$" "$e") home=$(grep -c '^HOME=.*/\.ci-home$' "$e")"
 
-# up_moved / up_moved_base: upstream moves between the build step's fetch and the
-# release step's (it merges a commit of main, as a merged pull request does)
-R="$D/up_moved"; mkdir -p "$R/fake"
-export GIT_COMMITTER_DATE="2026-01-01T00:00:00Z" GIT_AUTHOR_DATE="2026-01-01T00:00:00Z"
-rs_repos "$R" ok
-unset GIT_COMMITTER_DATE GIT_AUTHOR_DATE
-gu "$R/repo" commit -q --allow-empty -m 'fork: a later commit'; RS_BASE=$(git -C "$R/repo" rev-parse HEAD); git -C "$R/repo" push -q "$R/forge.git" main
-rs_build "$R"; brc=$?
-gu "$R/up" fetch -q "$R/repo" "$RS_BASE"; gu "$R/up" merge -q --no-ff --no-edit -s ours FETCH_HEAD
-rs_release "$R"; rrc=$?
-git -C "$R/repo" fetch -q "$R/up" main
-echo "up_moved: build_rc=$brc bases=$(git -C "$R/repo" merge-base --all FETCH_HEAD "$(sed -n 1p "$R/repo/.ci-out/src")" | grep -c .) release_rc=$rrc released=$(git --git-dir="$R/forge.git" show main:update.json | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d.get("version"), d.get("versionCode"))')"
-R="$D/up_moved_base"; mkdir -p "$R/fake"; rs_repos "$R" ok
+# up_moved_base: upstream moves between the build step's check and the release
+# step's fetch (it merges an older commit of main, as a merged pull request does)
+R="$D/up_moved_base"; mkdir -p "$R/fake"; rs_repos "$R"
 F1=$RS_BASE
 gu "$R/repo" fetch -q "$R/up" main; gu "$R/repo" merge -q --no-ff --no-edit -s ours FETCH_HEAD
 RS_BASE=$(git -C "$R/repo" rev-parse HEAD); git -C "$R/repo" push -q "$R/forge.git" main
@@ -591,7 +447,7 @@ rs_build "$R"; brc=$?
 gu "$R/up" fetch -q "$R/repo" "$F1"; gu "$R/up" merge -q --no-ff --no-edit -s ours FETCH_HEAD
 rs_release "$R"; rrc=$?
 git -C "$R/repo" fetch -q "$R/up" main
-echo "up_moved_base: build_rc=$brc merged=$([ "$(sed -n 1p "$R/repo/.ci-out/src")" = "$RS_BASE" ] && echo no || echo yes) bases=$(git -C "$R/repo" merge-base --all FETCH_HEAD "$RS_BASE" | grep -c .) release_rc=$rrc calls=$(cat "$R/fake/calls" 2>/dev/null | grep -c .) refused=$(grep -c 'several merge bases' "$R/release.log")"
+echo "up_moved_base: build_rc=$brc bases=$(git -C "$R/repo" merge-base --all FETCH_HEAD "$RS_BASE" | grep -c .) release_rc=$rrc calls=$(cat "$R/fake/calls" 2>/dev/null | grep -c .) refused=$(grep -c 'several merge bases' "$R/release.log")"
 
 # vc_*: the release's versionCode against what was released before. Main's
 # module.prop says versionCode=5 (vc_lowered: 3, lowered by a merge or by
@@ -624,7 +480,7 @@ for mode in vc_ok vc_lowered vc_published vc_nojson vc_nokey vc_badjson vc_badvc
     git init -q --bare -b main "$R/forge.git"; git -C "$R/seed" push -q "$R/forge.git" main
     VB=$(git -C "$R/seed" rev-parse HEAD)
     printf '[url "%s"]\n\tinsteadOf = %s/o/r.git\n' "$R/forge.git" "$FORGE" > "$R/gitconfig"
-    printf '%s\n\n' "$VB" > "$R/work/.ci-out/src"; : > "$R/work/.ci-out/desc"
+    : > "$R/work/.ci-out/desc"
     python3 -I -c 'import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
     z.write(sys.argv[2], "module.prop")' "$R/work/.ci-out/module.zip" "$R/seed/module.prop"

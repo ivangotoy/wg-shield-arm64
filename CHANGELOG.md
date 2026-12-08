@@ -80,6 +80,7 @@ Google Pay with the tunnel on (opt-in), bounded host-name lookups, speed test fi
 ### Fork fixes after 2.10-ci20
 
 * **Backup: an app cannot run a command as root through the backup folder** - while a backup was written, its list of entries lay next to the zip in `/storage/emulated/0/wg-shield/`, where apps with access to all files can write, and was read back into the shell's arithmetic: an app that changed it during a backup started from the WebUI got a command run as root. The list now stays in the module's own root-only folder
+* **Release pipeline: a release no longer merges upstream changes on its own** - the build merged whatever upstream's main held at that moment into the release without anyone reading it first. Now the build stops when upstream has commits main does not hold ("merge and review them in main first"); a release carries only what is on main
 
 ---
 
