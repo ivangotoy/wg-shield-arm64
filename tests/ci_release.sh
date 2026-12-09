@@ -551,6 +551,14 @@ print("section=%s cut=%s" % ("yes" if rest.startswith("### Fork fixes after 1.0-
     esac
 done
 
+# xenv: release mode drops environment entries whose names are no shell identifier (X-TOKEN=...);
+# the start block cut from SCRIPT, then a child (env) that records its environment
+XW="$D/release-xenv"; rm -rf "$XW"; mkdir -p "$XW"
+{ echo 'set -euo pipefail'; sed -n '/^# bash hands environment entries whose names are no shell identifier/,/^fi$/p' "$S"; echo 'env > "$XENV_OUT"'; } > "$XW/x.sh"
+(cd "$XW" && env 'X-TOKEN=fixture' 'A.B-TOKEN=fixture' XENV_OUT="$XW/env" bash "$XW/x.sh" release) > "$XW/err" 2>&1
+xr=$?
+echo "xenv: rc=$xr kept=$(grep -c '^XENV_OUT=' "$XW/env" 2>/dev/null) dropped_in_child=$(grep -c -e '^X-TOKEN=' -e '^A\.B-TOKEN=' "$XW/env" 2>/dev/null)"
+
 if [ -n "$TREE" ]; then
     W="$D/build"; mkdir -p "$W"
     tar -C "$TREE" --exclude=./.git --exclude=./tests/.run -cf - . | tar -C "$W" -xf -
