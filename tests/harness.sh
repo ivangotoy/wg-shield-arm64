@@ -3217,6 +3217,26 @@ EOF
     rm -f "$WGS_BACKUP_ROOT/wg-shield-backup.zip"
 fi
 
+if want ci_step; then
+    echo "ci_step: the Release step block of .forgejo/workflows/module-release.yml with stub curl and bash"
+    # release step: the Release step's own curl of module-ci.sh runs without any secret of the step in
+    # its environment; module-ci.sh (bash) still gets them. Real: the step's run block, cut from the
+    # workflow; stubbed: curl and bash, which record the secret names in their environment.
+    SW="$RUN/release-step"; rm -rf "$SW"; mkdir -p "$SW/bin"
+    awk '/- name: Release/ { r = 1; next }
+         r && !on && /^ *run: \|/ { match($0, /^ */); ind = RLENGTH + 2; on = 1; next }
+         on && /^ *$/ { print ""; next }
+         on { if (match($0, /^ */) && RLENGTH >= ind) { print substr($0, ind + 1); next } exit }' "$REPO/.forgejo/workflows/module-release.yml" > "$SW/step.sh"
+    for t in curl bash; do
+        printf '#!/bin/sh\necho "%s=$(env | grep -oE "^(RELEASE_TOKEN|FORGEJO_TOKEN|GITHUB_TOKEN)=" | tr -d = | sort | tr "\\n" ,)" >> "%s"\n' "$t" "$SW/calls" > "$SW/bin/$t"
+        chmod 755 "$SW/bin/$t"
+    done
+    : > "$SW/calls"
+    (cd "$SW" && env PATH="$SW/bin:$PATH" RELEASE_TOKEN="$(printf 'fixture-%s' release_token)" FORGEJO_TOKEN="$(printf 'fixture-%s' forgejo_token)" GITHUB_TOKEN="$(printf 'fixture-%s' github_token)" SERVER_URL=https://forge.invalid REPOSITORY=example/mod BASE_SHA=0 RUN_NUMBER=7 sh step.sh) > "$SW/err" 2>&1
+    SW_GOT="$(tr '\n' ' ' < "$SW/calls")"
+    check "release step: its curl of module-ci.sh runs without RELEASE_TOKEN, FORGEJO_TOKEN, GITHUB_TOKEN in its environment, module-ci.sh gets them" "curl= bash=FORGEJO_TOKEN,GITHUB_TOKEN,RELEASE_TOKEN, " "$SW_GOT"
+fi
+
 if want ci_release; then
     echo "ci_release: the release pipeline (.forgejo/module-ci.sh) against a fake forge - stub curl, local git, made-up token"
     # first on PATH: a python3 that runs only under the caller's HOME, like a
