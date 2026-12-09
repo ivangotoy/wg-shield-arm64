@@ -106,7 +106,7 @@ cat > "$D/bin/curl" <<'EOF'
 #!/bin/sh
 F=$CI_FAKE; m=GET; o=""; w=""; fa=""; u=""; d=""; au=no; fail=0; ct=""
 for a in "$@"; do case "$a" in *tok-example*) echo TOKEN-IN-ARGV >> "$F/calls" ;; esac; done
-[ -n "${RELEASE_TOKEN+x}" ] && echo "curl RELEASE_TOKEN" >> "$F/env"
+[ -n "${RELEASE_TOKEN+x}${FORGEJO_TOKEN+x}${GITHUB_TOKEN+x}" ] && echo "curl RELEASE_TOKEN" >> "$F/env"
 while [ $# -gt 0 ]; do
     case "$1" in
         -X) m=$2; shift ;;
@@ -235,7 +235,7 @@ cat > "$D/bin/git" <<EOF
 #!/bin/sh
 [ -n "\${CI_FAKE:-}" ] || exec "$(command -v git)" "\$@"
 for a in "\$@"; do case "\$a" in *tok-example*) echo "git TOKEN-IN-ARGV" >> "\$CI_FAKE/calls" ;; esac; done
-[ -n "\${RELEASE_TOKEN+x}" ] && echo "git RELEASE_TOKEN" >> "\$CI_FAKE/env"
+[ -n "\${RELEASE_TOKEN+x}\${FORGEJO_TOKEN+x}\${GITHUB_TOKEN+x}" ] && echo "git RELEASE_TOKEN" >> "\$CI_FAKE/env"
 net=""; for a in "\$@"; do case "\$a" in clone|fetch|push) net=\$a; break ;; esac; done
 case " \$* " in *" origin "*|*" $FORGE/"*) ;; *) net="" ;; esac
 if [ -n "\$net" ]; then
@@ -266,7 +266,7 @@ with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
     head0=$(git --git-dir="$BARE" rev-parse main)
     ( cd "$R" && env PATH="$D/bin:$PATH" HOME="$D/home" TMPDIR="$D/tmp" GIT_CONFIG_GLOBAL="$D/gitconfig" GIT_CONFIG_NOSYSTEM=1 \
         CI_FAKE="$R/fake" CI_FAKE_MODE="$mode" CI_FAKE_BARE="$BARE" \
-        RELEASE_TOKEN="$(printf 'tok-%s' example)" SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$BASE" RUN_NUMBER=3 \
+        FORGEJO_TOKEN="$(printf 'fixture-%s' forge)" GITHUB_TOKEN="$(printf 'fixture-%s' gh)" RELEASE_TOKEN="$(printf 'tok-%s' example)" SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$BASE" RUN_NUMBER=3 \
         bash "$S" release "$R/work" > "$R/log" 2>&1 )
     rc=$?
     del=$(grep -c '^DELETE ' "$R/fake/calls" 2>/dev/null)
