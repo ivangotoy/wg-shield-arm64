@@ -3218,23 +3218,35 @@ EOF
 fi
 
 if want ci_step; then
-    echo "ci_step: the Release step block of .forgejo/workflows/module-release.yml with stub curl and bash"
-    # release step: the Release step's own curl of module-ci.sh runs without any secret of the step in
-    # its environment; module-ci.sh (bash) still gets them. Real: the step's run block, cut from the
-    # workflow; stubbed: curl and bash, which record the secret names in their environment.
+    echo "ci_step: the run blocks of .forgejo/workflows/module-release.yml with stub git, curl and bash"
+    # every step: no child gets a token the runner puts into each step (forgejo-runner: FORGEJO_TOKEN,
+    # GITHUB_TOKEN, ACTIONS_RUNTIME_TOKEN, ACTIONS_ID_TOKEN_REQUEST_TOKEN); in the Release step the curl
+    # gets none and module-ci.sh RELEASE_TOKEN alone. Real: each step's run block, cut from the workflow
+    # and run as the runner runs it (bash --noprofile --norc -e -o pipefail); stubbed: git, curl and
+    # bash, which record every *TOKEN* name in their environment (env -i: the caller's own variables stay out).
     SW="$RUN/release-step"; rm -rf "$SW"; mkdir -p "$SW/bin"
-    awk '/- name: Release/ { r = 1; next }
-         r && !on && /^ *run: \|/ { match($0, /^ */); ind = RLENGTH + 2; on = 1; next }
-         on && /^ *$/ { print ""; next }
-         on { if (match($0, /^ */) && RLENGTH >= ind) { print substr($0, ind + 1); next } exit }' "$REPO/.forgejo/workflows/module-release.yml" > "$SW/step.sh"
-    for t in curl bash; do
-        printf '#!/bin/sh\necho "%s=$(env | grep -oE "^(RELEASE_TOKEN|FORGEJO_TOKEN|GITHUB_TOKEN)=" | tr -d = | sort | tr "\\n" ,)" >> "%s"\n' "$t" "$SW/calls" > "$SW/bin/$t"
-        chmod 755 "$SW/bin/$t"
+    SW_BASH=$(command -v bash)
+    cat > "$SW/bin/git" <<'EOF'
+#!/bin/sh
+echo "${0##*/}=$(env | sed -n 's/^\([A-Za-z0-9_]*TOKEN[A-Za-z0-9_]*\)=.*/\1/p' | sort | tr '\n' ,)" >> "$SW_CALLS"
+EOF
+    cp "$SW/bin/git" "$SW/bin/curl"; cp "$SW/bin/git" "$SW/bin/bash"; chmod 755 "$SW/bin/git" "$SW/bin/curl" "$SW/bin/bash"
+    SW_GOT=""
+    for st in Checkout Build Release; do
+        awk -v n="- name: $st" 'index($0, n) { r = 1; next }
+             r && !on && /^ *run: \|/ { match($0, /^ */); ind = RLENGTH + 2; on = 1; next }
+             on && /^ *$/ { print ""; next }
+             on { if (match($0, /^ */) && RLENGTH >= ind) { print substr($0, ind + 1); next } exit }' "$REPO/.forgejo/workflows/module-release.yml" > "$SW/$st.sh"
+        SW_REL=""; [ "$st" = Release ] && SW_REL="$(printf 'fixture-%s' release_token)"
+        : > "$SW/calls"
+        (cd "$SW" && env -i PATH="$SW/bin:$PATH" SW_CALLS="$SW/calls" ${SW_REL:+RELEASE_TOKEN="$SW_REL"} \
+            FORGEJO_TOKEN="$(printf 'fixture-%s' forgejo_token)" GITHUB_TOKEN="$(printf 'fixture-%s' github_token)" \
+            ACTIONS_RUNTIME_TOKEN="$(printf 'fixture-%s' runtime_token)" ACTIONS_ID_TOKEN_REQUEST_TOKEN="$(printf 'fixture-%s' id_token)" \
+            SERVER_URL=https://forge.invalid REPOSITORY=example/mod BASE_SHA=0 RUN_NUMBER=7 \
+            "$SW_BASH" --noprofile --norc -e -o pipefail "$st.sh") > "$SW/$st.err" 2>&1
+        SW_GOT="$SW_GOT$st: rc=$? $(tr '\n' ' ' < "$SW/calls")| "
     done
-    : > "$SW/calls"
-    (cd "$SW" && env PATH="$SW/bin:$PATH" RELEASE_TOKEN="$(printf 'fixture-%s' release_token)" FORGEJO_TOKEN="$(printf 'fixture-%s' forgejo_token)" GITHUB_TOKEN="$(printf 'fixture-%s' github_token)" SERVER_URL=https://forge.invalid REPOSITORY=example/mod BASE_SHA=0 RUN_NUMBER=7 sh step.sh) > "$SW/err" 2>&1
-    SW_GOT="$(tr '\n' ' ' < "$SW/calls")"
-    check "release step: its curl of module-ci.sh runs without RELEASE_TOKEN, FORGEJO_TOKEN, GITHUB_TOKEN in its environment, module-ci.sh gets them" "curl= bash=FORGEJO_TOKEN,GITHUB_TOKEN,RELEASE_TOKEN, " "$SW_GOT"
+    check "release workflow: no child of the Checkout, Build or Release step gets a runner token (FORGEJO_TOKEN, GITHUB_TOKEN, ACTIONS_RUNTIME_TOKEN, ACTIONS_ID_TOKEN_REQUEST_TOKEN); the Release step's curl gets no token, module-ci.sh RELEASE_TOKEN alone" "Checkout: rc=0 git= git= | Build: rc=0 bash= | Release: rc=0 curl= bash=RELEASE_TOKEN, | " "$SW_GOT"
 fi
 
 if want ci_release; then

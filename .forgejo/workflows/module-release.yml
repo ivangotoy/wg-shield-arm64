@@ -30,6 +30,10 @@ jobs:
           GIT_HTTP_LOW_SPEED_TIME: 60
         run: |
           set -eu
+          # the runner puts its tokens (FORGEJO_TOKEN, GITHUB_TOKEN, ACTIONS_RUNTIME_TOKEN, ...) into every
+          # step; none is used: every *TOKEN* variable goes before anything runs (the names first, so a
+          # shell without compgen stops the step)
+          tok=$(compgen -e); for v in $tok; do case "$v" in *TOKEN*) unset "$v" ;; esac; done
           git clone -q --branch main "$SERVER_URL/$REPOSITORY.git" src
           git -C src checkout -q --detach "$BASE_SHA"
       - name: Build (no forge token, unprivileged build user)
@@ -39,6 +43,10 @@ jobs:
           BASE_SHA: ${{ github.sha }}
         run: |
           set -eu
+          # the runner puts its tokens (FORGEJO_TOKEN, GITHUB_TOKEN, ACTIONS_RUNTIME_TOKEN, ...) into every
+          # step; none is used: every *TOKEN* variable goes before anything runs (the names first, so a
+          # shell without compgen stops the step)
+          tok=$(compgen -e); for v in $tok; do case "$v" in *TOKEN*) unset "$v" ;; esac; done
           bash src/.forgejo/module-ci.sh build src
       - name: Release (script and config from the dispatched commit)
         env:
@@ -49,6 +57,9 @@ jobs:
           RUN_NUMBER: ${{ github.run_number }}
         run: |
           set -eu
-          # the fetch needs no secret: only module-ci.sh gets them
-          env -u RELEASE_TOKEN -u FORGEJO_TOKEN -u GITHUB_TOKEN curl -fsS --connect-timeout 30 --max-time 120 -o module-ci.sh "$SERVER_URL/$REPOSITORY/raw/commit/$BASE_SHA/.forgejo/module-ci.sh"
+          # the runner's tokens (FORGEJO_TOKEN, GITHUB_TOKEN, ACTIONS_RUNTIME_TOKEN, ...) go first: only
+          # RELEASE_TOKEN stays, for module-ci.sh alone (the names first, so a shell without compgen stops the step)
+          tok=$(compgen -e); for v in $tok; do case "$v" in RELEASE_TOKEN) ;; *TOKEN*) unset "$v" ;; esac; done
+          # the fetch needs no secret
+          env -u RELEASE_TOKEN curl -fsS --connect-timeout 30 --max-time 120 -o module-ci.sh "$SERVER_URL/$REPOSITORY/raw/commit/$BASE_SHA/.forgejo/module-ci.sh"
           bash module-ci.sh release src
