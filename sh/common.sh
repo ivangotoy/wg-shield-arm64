@@ -60,7 +60,7 @@ RT_TABLES="${WGS_RT_TABLES:-/data/misc/net/rt_tables}"
 
 IFACE=wgs0
 TABLE=51820
-PREFS="5000 5001 5010 5011 5012 5013 5014 5015 5020 5021 5022"
+PREFS="5000 5001 5010 5011 5012 5013 5014 5015 5016 5020 5021 5022"
 DOWN_AFTER=180          # s without a handshake = tunnel down (WireGuard rejects keys after 180 s)
 TICK=10
 # Tunnel types: "wireguard" (plain configs, e.g. Proton) and "amneziawg"

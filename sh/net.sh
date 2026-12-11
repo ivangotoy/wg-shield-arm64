@@ -12,10 +12,12 @@
 #   5014  iif lo fwmark <net>/0xffff uidrange <uid>-<uid> lookup <its table>      Android's own check of it, login page
 #   5015  iif lo uidrange <Play services> to <address> lookup <default net table>  Google Pay's payment server (gpay_*)
 #         (IPv6 while the tunnel carries IPv6 and the network has none: unreachable - Play services takes IPv4)
+#   5016  iif lo fwmark <wifi>/0xffff uidrange 1051-1051 to <private range> lookup <its table>
+#         Private DNS (AID_DNS) to a private address stays on that Wi-Fi (Wi-Fi only, IPv4 only, see PRIVDOT)
 #   5020  iif lo fwmark 0x0/0x10000        lookup 51820                  all traffic not bound to a network
 #   5021  iif lo fwmark <netId>/0xffff     lookup 51820                  traffic bound to the default network
 #   5022  iif lo fwmark <other>/0xffff     lookup 51820                  traffic bound to another internet network
-# IPv6: 5010-5014 the same; 5020-5022 through the tunnel or unreachable (nothing may go around it).
+# IPv6: 5010-5014 the same, no 5016; 5020-5022 through the tunnel or unreachable (nothing may go around it).
 # Table 51820: default dev wgs0 + unreachable default metric 4096 (kill switch backstop).
 #
 # "Other" networks (5013/5014/5022): every network that is not the default
@@ -400,11 +402,73 @@ gpay_rules() {
     unset _gu _g6
 }
 
+# Private DNS to a private address on Wi-Fi (rule 5016, IPv4). Android's
+# resolver opens every Private DNS connection (DNS over TLS on 853, DNS over
+# HTTPS on 443, and their validation probes) on a socket it gives to
+# AID_DNS (uid 1051: DnsResolver's resolv_tag_socket fchowns it), bound to
+# the network it is for, for every app; a routing rule's uidrange matches
+# that owner. A split-horizon Private DNS name can give a private address
+# that is not on the phone's link but is reached through the Wi-Fi's
+# gateway (a phone's hotspot that is itself on the home Wi-Fi answers with
+# the home router's address): 5012 does not keep it local (only the default
+# route reaches it), so 5021 / 5022 sent it into the tunnel, which cannot
+# reach a private address of the user's LAN - Private DNS broke while the
+# tunnel captured traffic. So uid 1051's traffic to these ranges stays on
+# the Wi-Fi the socket is bound to, any port, like 5014; any other uid (an
+# app's own connection) and public Private DNS servers stay in the tunnel.
+# Never without "uidrange 1051-1051". With Private DNS on Automatic, Android
+# tries DoT to the Wi-Fi's own resolvers: one at a private address beyond
+# the phone's subnet that answers DoT now gets those lookups outside the
+# tunnel too (one on the LAN itself already did, 5012). On an OEM build that also gives plain
+# DNS to AID_DNS, a resolver at such an address of the Wi-Fi is asked on
+# the Wi-Fi as well (one on the LAN itself already was, 5012).
+# Wi-Fi only (wifi_table): on mobile data a carrier resolver on 10/8 would
+# get the phone's Private DNS outside the tunnel (automatic mode tries DoT
+# to the network's own resolvers) - there it stays in the tunnel.
+# 100.64.0.0/10 is left out: it is carrier-grade NAT space, the provider's
+# side and not the user's LAN, so a resolver there is the provider's own.
+# Not handled: a private range the tunnel itself reaches (its server's DNS
+# or a subnet behind the server on 10.x): every tunnel here routes 0.0.0.0/0
+# and no rule sees a narrower range of it, so Private DNS to such an address
+# leaves on the Wi-Fi as well.
+# IPv6 (fc00::/7) is left out on purpose: tunnels commonly give the phone a
+# ULA address and DNS server (fd00::/8), so the rule would send Private DNS
+# to the tunnel's own IPv6 resolver out on the network; IPv6 5020-5022 send
+# nothing around the tunnel, and a ULA on the LAN itself already stays local
+# (5012).
+# Only selectors the phone's ip knows (iproute2 ss171113: no ipproto, no
+# dport in a rule - tests/harness.sh case rule_selectors checks it).
+PRIVDOT="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16"
+AID_DNS=1051
+# wifi_table TABLE - the network of netd's table TABLE (number or name) is a
+# Wi-Fi. netd names a network's table after its interface; nothing else
+# here tells the transport (dumpsys is read only for networks other than
+# the default one, and not at every tick), so the interface name pattern
+# netd's Wi-Fi uses (wlan*) decides. A table whose name is not known (yet):
+# not a Wi-Fi - Private DNS stays in the tunnel.
+wifi_table() {
+    case "$1" in
+        ""|*[!0-9]*) _wn=$1 ;;
+        *) _wn=$(awk -v n="$1" '$1 == n { print $2; exit }' "$RT_TABLES" 2>/dev/null) ;;
+    esac
+    case "$_wn" in wlan*) unset _wn; return 0 ;; esac
+    unset _wn; return 1
+}
+# wifi_nets - "<netId hex>:<table> ..." of the captured networks that are a
+# Wi-Fi (the default one and EXTRA): they get 5016
+wifi_nets() {
+    _wl=""
+    [ -n "$NID" ] && wifi_table "$DEFN" && _wl="$NID:$DEFN"
+    for _we in $EXTRA; do wifi_table "${_we#*:}" && _wl="$_wl${_wl:+ }$_we"; done
+    echo "$_wl"; unset _wl _we
+}
+
 # rules_want CAPTURE(0|1) - every rule we want, one per line, as arguments
 # for `ip` ("-4 rule add pref ..."). Uses DEF NID LOCALT T_EPIP V6ON EXTRA.
 #   For every captured network (the default one and EXTRA):
 #     5013  its LAN stays local (only for other networks; the default's is 5012)
 #     5014  Android's checks and the login page stay on it
+#     5016  Private DNS to a private address stays on it, Wi-Fi only (PRIVDOT)
 #     5021 / 5022  everything else bound to it -> tunnel
 #   5015  Play services to Google's payment server (GPAY_W, gpay_rules)
 rules_want() {
@@ -445,8 +509,13 @@ rules_want() {
         echo "-4 rule add pref 5022 iif lo fwmark $_n/0xffff lookup $TABLE"
         echo "-6 rule add pref 5022 iif lo fwmark $_n/0xffff $v6act"
     done
+    for _e in $(wifi_nets); do
+        for _r in $PRIVDOT; do
+            echo "-4 rule add pref 5016 iif lo fwmark ${_e%%:*}/0xffff uidrange $AID_DNS-$AID_DNS to $_r lookup ${_e#*:}"
+        done
+    done
     [ -z "$GPAY_W" ] || printf '%s\n' "$GPAY_W"
-    unset _e _n _t _u _ex
+    unset _e _n _t _u _r _ex
 }
 
 # ip_batch FILE - run "-4 rule ..." / "-6 rule ..." lines with one ip
@@ -546,12 +615,17 @@ fast_capture() {
                 echo "$fam rule add pref 5014 iif lo fwmark $_n/0xffff uidrange $_u-$_u lookup $_t"
             done
         done
+        if wifi_table "$(echo "$1" | awk '{ print $NF }')" || wifi_table "$_t"; then
+            for _r in $PRIVDOT; do
+                echo "-4 rule add pref 5016 iif lo fwmark $_n/0xffff uidrange $AID_DNS-$AID_DNS to $_r lookup $_t"
+            done
+        fi
     } > "$_f"
     ip_batch "$_f"
     cat "$_f" >> "$STATE/rules.fast"
     rm -f "$_f"
     : > "$STATE/rules.dirty"
-    unset _k _m _t _n _v6 _u _f
+    unset _k _m _t _n _v6 _u _r _f
 }
 
 rules_sig() {
@@ -1108,8 +1182,9 @@ error_blocks() { [ "$ST_STATE" = error ] && [ "$S_KILLSWITCH" = 1 ] && [ "$S_KS_
 # failed, tool or kernel support missing) and error_blocks: traffic is
 # blocked the way a down tunnel blocks it with the kill switch on - the
 # unreachable route in table 51820, the capture rules 5020-5022 into it
-# (IPv6: unreachable), the local rules 5010-5014 (LAN, hotspot, Android's
-# network check and the login page stay as they are). There is no tunnel:
+# (IPv6: unreachable), the local rules 5010-5014 and 5016 (LAN, hotspot,
+# Android's network check, the login page and Private DNS to a private
+# address on a Wi-Fi stay as they are). There is no tunnel:
 # no wgs0 (one left by the previous tunnel has that tunnel's keys and peer),
 # no endpoint rule 5000 (also the one tunnel_ensure may just have added), no
 # DNS redirect. Returns 2 at shutdown. Left again the usual ways: the next
@@ -1142,7 +1217,7 @@ error_block() {
 # Returns 2 at shutdown.
 rules_sync() {
     gpay_rules "$1"
-    key="$DEFN|$NID|$LOCALTN|$T_EPIP|$1|$(local_table)|$V6ON|$EXTRA|$(exempt_uids | tr -s ' ' ',')|$(printf '%s\n' "$GPAY_W" | cksum | cut -d' ' -f1)"
+    key="$DEFN|$NID|$LOCALTN|$T_EPIP|$1|$(local_table)|$V6ON|$EXTRA|$(exempt_uids | tr -s ' ' ',')|$(printf '%s\n' "$GPAY_W" | cksum | cut -d' ' -f1)|$(wifi_nets)"
     oldkey=$(cat "$STATE/rules.key" 2>/dev/null)
     sig=$(rules_sig | cksum)
     if [ "$key" != "$oldkey" ] || [ "$sig" != "$(cat "$STATE/rules.sig" 2>/dev/null)" ] || [ -f "$STATE/rules.dirty" ]; then

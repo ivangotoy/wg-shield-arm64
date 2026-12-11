@@ -3968,6 +3968,167 @@ if want heal_rank; then
     ctl down >/dev/null; ctl set autoswitch 0 >/dev/null
 fi
 
+if want privdot; then
+    echo "privdot: Private DNS (uid 1051) to a private address goes out on the Wi-Fi it is bound to (5016), never on mobile data, nothing else does"
+  if [ "${WGS_UIDS:-}" = 1 ]; then
+    logn() { grep -c -- "$1" "$WGS_DATA/logs/wg-shield.log"; }
+    # dev the route takes, or "blocked"
+    via() { r=$(ip route get "$@" 2>&1 | head -n 1); case "$r" in *" dev "*) echo "$r" | sed -n 's/.* dev \([^ ]*\).*/\1/p' ;; *) echo blocked ;; esac; }
+    # pd DEST MARK [UID] [PORT] - a tcp connection
+    pd() { via "$1" mark "$2" uid "${3:-1051}" ipproto tcp dport "${4:-853}"; }
+    PRIV="10.99.0.1 172.20.5.1 192.168.77.1"
+    # Private DNS (DoT 853, DoH 443) to every private range, for both marks of a network (bound: bit 16 set; netd's bare netId)
+    privnet() { o=""; for d in $PRIV; do for p in 853 443; do o="$o $(pd "$d" "$1" 1051 "$p") $(pd "$d" "$2" 1051 "$p")"; done; done; echo $o; }
+    # what stays in the tunnel: public Private DNS, carrier-grade NAT space,
+    # other private-looking ranges, root's and an app's connections to a private address
+    others() { echo "$(pd 1.1.1.1 "$1") $(pd 100.64.9.1 "$1") $(pd 172.32.0.1 "$1") $(pd 10.99.0.1 "$1" 0) $(pd 10.99.0.1 "$1" 10123) $(via 10.99.0.1 mark "$1")"; }
+    w6() { echo "$1 $1 $1 $1 $1 $1"; }
+    w12() { echo "$(w6 "$1") $(w6 "$1")"; }
+    # 5016 rules (kernel, wanted, fast) without the AID_DNS-only selector
+    nouid() { { ip rule; ip -6 rule; cat "$STATE/rules.want" "$STATE/rules.fast" 2>/dev/null; } | grep -e '^5016:' -e ' pref 5016 ' | grep -vc 'uidrange 1051-1051'; }
+    r16() { ip rule | grep "^5016:.*fwmark $1/0xffff " | grep -c "uidrange 1051-1051 "; }
+    reset_state; rm -rf "$WGS_IPT_DIR"
+    # a second Wi-Fi (netId 106, wlan1, table 1036) and mobile data (netId 108, rmnet8, table 1038)
+    ip link add wlan1 type veth peer name wlan1p && ip link set wlan1p up && ip link set wlan1 up
+    ip addr add 10.67.0.2/24 dev wlan1; ip route add 10.67.0.0/24 dev wlan1 table 1036; ip route add default via 10.67.0.1 dev wlan1 table 1036
+    ip link add rmnet8 type veth peer name rmnet8p && ip link set rmnet8p up && ip link set rmnet8 up
+    ip addr add 10.69.0.2/24 dev rmnet8; ip route add 10.69.0.0/24 dev rmnet8 table 1038; ip route add default via 10.69.0.1 dev rmnet8 table 1038
+    printf '%s\n' "1036 wlan1" "1038 rmnet8" >> "$WGS_RT_TABLES"
+    printf '%s\n' "106 INTERNET&NOT_RESTRICTED&TRUSTED&VALIDATED" "108 INTERNET&NOT_RESTRICTED&TRUSTED&VALIDATED" >> "$RUN/networks"
+    ip rule add pref 16000 fwmark 0x1006a/0x1ffff iif lo lookup 1036
+    ip rule add pref 16000 fwmark 0x1006c/0x1ffff iif lo lookup 1038
+    conf "$WGS_DL/wg-PD-1.conf" 203.0.113.94:51820
+    ctl import wg-PD-1.conf >/dev/null
+    check "before the tunnel: Private DNS on its network (netd's rules)" "$(w6 wlan0) $(w6 wlan1) $(w6 rmnet8)" "$(echo $(for d in $PRIV; do for p in 853 443; do pd "$d" 0x10064 1051 "$p"; done; done) $(for d in $PRIV; do for p in 853 443; do pd "$d" 0x1006a 1051 "$p"; done; done) $(for d in $PRIV; do for p in 853 443; do pd "$d" 0x1006c 1051 "$p"; done; done))"
+    ctl up wg-PD-1 >/dev/null
+    check "connecting: captured" "handshaking wgs0" "$(st state) $(route_of)"
+    check "connecting: Private DNS to a private address stays on both Wi-Fis, mobile data's goes into the tunnel" "$(w12 wlan0) $(w12 wlan1) $(w12 wgs0)" "$(privnet 0x10064 0x64) $(privnet 0x1006a 0x6a) $(privnet 0x1006c 0x6c)"
+    date +%s > "$STATE/fake_hs"; ctl status >/dev/null
+    check "up: the tunnel" "up wgs0" "$(st state) $(route_of)"
+    check "up: Private DNS to a private address on both Wi-Fis, mobile data's in the tunnel" "$(w12 wlan0) $(w12 wlan1) $(w12 wgs0)" "$(privnet 0x10064 0x64) $(privnet 0x1006a 0x6a) $(privnet 0x1006c 0x6c)"
+    check "up: public Private DNS, 100.64/10, other ranges, root, apps stay in the tunnel" "$(w6 wgs0) $(w6 wgs0) $(w6 wgs0)" "$(others 0x10064) $(others 0x1006a) $(others 0x1006c)"
+    check "up: three IPv4 5016 rules per Wi-Fi, uid 1051 only, none for mobile data, none for IPv6" "6 3 3 0 6 0" "$(ip rule | grep -c '^5016:') $(r16 0x64) $(r16 0x6a) $(ip rule | grep -c '^5016:.*fwmark 0x6c/') $(ip rule | grep '^5016:' | grep -c 'uidrange 1051-1051') $(ip -6 rule | grep -c '^5016:')"
+    check "up: the ranges, by table" "2 2 2 0 3 3" "$(ip rule | grep -c '^5016:.* to 10.0.0.0/8 ') $(ip rule | grep -c '^5016:.* to 172.16.0.0/12 ') $(ip rule | grep -c '^5016:.* to 192.168.0.0/16 ') $(ip rule | grep -c '^5016:.* to 100.64.0.0/10 ') $(ip rule | grep -c '^5016:.*fwmark 0x64/0xffff .*lookup 1028') $(ip rule | grep -c '^5016:.*fwmark 0x6a/0xffff .*lookup 1036')"
+    check "up: no 5016 without uidrange 1051-1051" 0 "$(nouid)"
+    # netd adds a table's name a moment after the network's first rules: a
+    # Wi-Fi whose name is not known yet gets no 5016, and gets it once it is
+    sed -i '/^1036 /d' "$WGS_RT_TABLES"; ctl status >/dev/null
+    check "Wi-Fi without its table name: no 5016, its Private DNS in the tunnel" "3 0 $(w12 wgs0)" "$(ip rule | grep -c '^5016:') $(r16 0x6a) $(privnet 0x1006a 0x6a)"
+    echo "1036 wlan1" >> "$WGS_RT_TABLES"; ctl status >/dev/null
+    check "its name known: 5016 at the next tick, not taken for a repair" "6 3 $(w12 wlan1) 0" "$(ip rule | grep -c '^5016:') $(r16 0x6a) $(privnet 0x1006a 0x6a) $(logn 'changed by someone else')"
+    w0=$(grep -c 'WARN' "$WGS_DATA/logs/wg-shield.log")
+    ctl status >/dev/null; ctl status >/dev/null
+    check "up: two more ticks repair nothing" "$w0 0 0" "$(grep -c 'WARN' "$WGS_DATA/logs/wg-shield.log") $(logn 'changed by someone else') $(logn 'rules check')"
+    # networks netd adds while the tunnel captures: fast capture gives a Wi-Fi 5016 at once, mobile data none
+    ip link add wlan2 type veth peer name wlan2p && ip link set wlan2p up && ip link set wlan2 up
+    ip addr add 10.68.0.2/24 dev wlan2; ip route add 10.68.0.0/24 dev wlan2 table 1037; ip route add default via 10.68.0.1 dev wlan2 table 1037
+    ip link add rmnet9 type veth peer name rmnet9p && ip link set rmnet9p up && ip link set rmnet9 up
+    ip addr add 10.70.0.2/24 dev rmnet9; ip route add 10.70.0.0/24 dev rmnet9 table 1039; ip route add default via 10.70.0.1 dev rmnet9 table 1039
+    printf '%s\n' "1037 wlan2" "1039 rmnet9" >> "$WGS_RT_TABLES"
+    printf '%s\n' "107 INTERNET&NOT_RESTRICTED&TRUSTED" "109 INTERNET&NOT_RESTRICTED&TRUSTED" >> "$RUN/networks"
+    ip rule add pref 16000 fwmark 0x1006b/0x1ffff iif lo lookup 1037
+    ip rule add pref 16000 fwmark 0x1006d/0x1ffff iif lo lookup 1039
+    for l in "16000:	from all fwmark 0x1006b/0x1ffff iif lo lookup wlan2" "16000:	from all fwmark 0x1006d/0x1ffff iif lo lookup rmnet9"; do
+        $TSH -c '. "$WGS_MODDIR/sh/common.sh"; . "$WGS_MODDIR/sh/tunnels.sh"; . "$WGS_MODDIR/sh/net.sh"; fast_capture "$1"' fc "$l"
+    done
+    check "fast capture: the new Wi-Fi's Private DNS stays on it, mobile data's goes into the tunnel" "$(w12 wlan2) $(w12 wgs0) wgs0" "$(privnet 0x1006b 0x6b) $(privnet 0x1006d 0x6d) $(pd 1.1.1.1 0x1006b)"
+    check "fast capture: three rules for the Wi-Fi, none for mobile data, uid 1051 only" "3 0 0" "$(grep -c "^-4 rule add pref 5016 iif lo fwmark 0x6b/0xffff uidrange 1051-1051 to .* lookup 1037\$" "$STATE/rules.fast" 2>/dev/null) $(grep -c 'pref 5016 .*fwmark 0x6d/' "$STATE/rules.fast" 2>/dev/null) $(nouid)"
+    ctl status >/dev/null
+    check "fast capture: the tick keeps them (Android checks them)" "9 $(w12 wlan2) $(w12 wgs0)" "$(ip rule | grep -c '^5016:') $(privnet 0x1006b 0x6b) $(privnet 0x1006d 0x6d)"
+    ip rule del pref 16000 fwmark 0x1006b/0x1ffff iif lo lookup 1037
+    ip rule del pref 16000 fwmark 0x1006d/0x1ffff iif lo lookup 1039
+    ctl status >/dev/null
+    check "their rules go with them" "0 6" "$(ip rule | grep -c 'fwmark 0x6[bd]/0xffff') $(ip rule | grep -c '^5016:')"
+    ip link del wlan2; ip link del rmnet9; sed -i '/^10[79] /d' "$RUN/networks"; sed -i '/^1037 /d; /^1039 /d' "$WGS_RT_TABLES"
+    # no handshake for 5 minutes, kill switch on: the recovery restarts the tunnel, then gives up
+    echo $(( $(date +%s) - 300 )) > "$STATE/fake_hs"; ctl status >/dev/null
+    check "no handshake, kill switch: recovering, still captured" "restart 1/2 handshaking wgs0" "$(st recover) $(st state) $(route_of)"
+    check "recovering, kill switch: Private DNS to a private address on the Wi-Fis only" "$(w12 wlan0) $(w12 wlan1) $(w12 wgs0)" "$(privnet 0x10064 0x64) $(privnet 0x1006a 0x6a) $(privnet 0x1006c 0x6c)"
+    check "recovering, kill switch: the rules, uid 1051 only" "6 0" "$(ip rule | grep -c '^5016:') $(nouid)"
+    tick_until recover failed 14
+    check "the recovery gives up: down, kill switch holds" "failed down wgs0" "$(st recover) $(st state) $(route_of)"
+    check "down, kill switch: Private DNS to a private address on the Wi-Fis only" "$(w12 wlan0) $(w12 wlan1) $(w12 wgs0)" "$(privnet 0x10064 0x64) $(privnet 0x1006a 0x6a) $(privnet 0x1006c 0x6c)"
+    check "down, kill switch: the rest stays in the tunnel" "$(w6 wgs0) $(w6 wgs0)" "$(others 0x10064) $(others 0x1006a)"
+    check "down, kill switch: the rules, uid 1051 only" "6 0" "$(ip rule | grep -c '^5016:') $(nouid)"
+    # error with the kill switch holding (error_block): no wgs0, blocked
+    ctl set ks_error 1 >/dev/null
+    mv "$WGS_DATA/tunnels/wg-PD-1.conf" "$RUN/pd1.conf"
+    ctl status >/dev/null
+    check "error, kill switch: blocked" "error blocked" "$(st state) $(route_of)"
+    check "error, kill switch: Private DNS to a private address on the Wi-Fis, mobile data's blocked" "$(w12 wlan0) $(w12 wlan1) $(w12 blocked)" "$(privnet 0x10064 0x64) $(privnet 0x1006a 0x6a) $(privnet 0x1006c 0x6c)"
+    check "error, kill switch: the rest blocked" "$(w6 blocked) $(w6 blocked)" "$(others 0x10064) $(others 0x1006a)"
+    check "error, kill switch: the rules, uid 1051 only" "6 0" "$(ip rule | grep -c '^5016:') $(nouid)"
+    w0=$(grep -c 'WARN' "$WGS_DATA/logs/wg-shield.log")
+    ctl status >/dev/null; ctl status >/dev/null
+    check "error, kill switch: two more ticks repair nothing" "$w0 0 0" "$(grep -c 'WARN' "$WGS_DATA/logs/wg-shield.log") $(logn 'changed by someone else') $(logn 'rules check')"
+    # someone else removes one: repaired
+    ip rule del pref 5016 fwmark 0x64/0xffff uidrange 1051-1051 to 192.168.0.0/16 iif lo lookup 1028
+    ctl status >/dev/null
+    check "a 5016 rule removed by someone else: repaired" "6 1" "$(ip rule | grep -c '^5016:') $(logn 'changed by someone else')"
+    ctl set ks_error 0 >/dev/null; cp "$RUN/pd1.conf" "$WGS_DATA/tunnels/wg-PD-1.conf"
+    # kill switch off and not up: not captured, nothing of ours
+    ctl status >/dev/null; ctl set killswitch 0 >/dev/null
+    check "kill switch off, tunnel down: no 5016" "0 wlan0" "$(ip rule | grep -c '^5016:') $(route_of)"
+    ctl set killswitch 1 >/dev/null
+    check "kill switch on again: 5016 back" 6 "$(ip rule | grep -c '^5016:')"
+    ctl down >/dev/null
+    check "down: no 5016 left" "off 0 0" "$(st state) $(ip rule | grep -c '^5016:') $(ip -6 rule | grep -c '^5016:')"
+    ip rule del pref 16000 fwmark 0x1006a/0x1ffff iif lo lookup 1036
+    ip rule del pref 16000 fwmark 0x1006c/0x1ffff iif lo lookup 1038
+    ip link del wlan1; ip link del rmnet8; sed -i '/^106 /d; /^108 /d' "$RUN/networks"; sed -i '/^1036 /d; /^1038 /d' "$WGS_RT_TABLES"
+  else
+    echo "  skip (uidrange rules need --map-auto)"
+  fi
+fi
+
+if want rule_selectors; then
+    echo "rule_selectors: every rule rules_want and fast_capture make uses only selectors the phone's ip (iproute2 ss171113) knows"
+    reset_state; mkdir -p "$STATE"
+    printf '%s\n' "1036 wlan1" "1037 wlan2" "1038 rmnet8" "1039 rmnet9" >> "$WGS_RT_TABLES"
+    cat > "$RUN/rules_all.sh" <<'EOF'
+. "$WGS_MODDIR/sh/common.sh"; . "$WGS_MODDIR/sh/tunnels.sh"; . "$WGS_MODDIR/sh/net.sh"
+mkdir -p "$STATE"
+echo "1073 10050" > "$STATE/exempt_uids"
+echo 10123 > "$STATE/gpay_uid"
+n=$(mono_now); printf '4 192.0.2.10 %s\n6 2001:db8::10 %s\n' "$n" "$n" > "$STATE/gpay"
+S_GPAY=1; DEF=1028; DEFN=1028; NID=0x64; LOCALT=1099; LOCALTN=1099
+# every state rules_want knows: the default network a Wi-Fi or mobile data,
+# other networks of both kinds, IPv4 / IPv6 / no endpoint, IPv6 in the
+# tunnel or not, capture or not, Google Pay's IPv6 around or unreachable
+for d in "0x64:1028" "0x6c:1038"; do NID=${d%%:*}; DEF=${d#*:}; DEFN=$DEF
+for EXTRA in "" "0x6a:1036 0x6c:1038"; do
+for g in 0 1; do gpay_net6() { [ "$g" = 1 ]; }
+for T_EPIP in 203.0.113.5 2001:db8::5 ""; do
+for V6ON in 0 1; do for c in 0 1; do gpay_rules "$c"; rules_want "$c"; done; done
+done; done; done; done
+# fast_capture, tunnel captures, IPv6 in the tunnel or not; ip_batch prints instead
+ip_batch() { cat "$1"; }
+for v in 0 1; do
+    echo "1028|0x64|1099|203.0.113.5|1|97|$v|||" > "$STATE/rules.key"
+    for l in "16000:	from all fwmark 0x1006b/0x1ffff iif lo lookup wlan2" "16000:	from all fwmark 0x1006d/0x1ffff iif lo lookup rmnet9" "16000:	from all fwmark 0x1006b/0x1ffff iif lo lookup 1037"; do fast_capture "$l"; done
+done
+EOF
+    out=$($TSH "$RUN/rules_all.sh" 2>&1)
+    # bad LINES - lines whose words after "rule add" are not "<selector or
+    # action> <value>" / a flag from `ip rule help` of iproute2 ss171113
+    bad() {
+        printf '%s\n' "$1" | awk '
+            BEGIN { split("from to tos fwmark iif oif pref uidrange lookup suppress_prefixlength", v, " "); for (i in v) val[v[i]] = 1
+                    split("not l3mdev unreachable", f, " "); for (i in f) flag[f[i]] = 1 }
+            NF == 0 { next }
+            ($1 != "-4" && $1 != "-6") || $2 != "rule" || $3 != "add" { print; next }
+            { for (i = 4; i <= NF; i++) { if ($i in flag) continue; if (($i in val) && i < NF) { i++; continue }; print; next } }'
+    }
+    check "lines made: every family and rule kind" "yes yes yes yes yes yes yes yes" "$(for p in 5000 5010 5011 5012 5013 5014 5015 5016; do printf '%s\n' "$out" | grep -q " pref $p " && echo yes || echo no; done | tr '\n' ' ' | sed 's/ $//')"
+    check "every line uses only selectors the phone's ip knows" "" "$(bad "$out" | head -n 3)"
+    check "5016: uid 1051 only, Wi-Fi tables only" "0 0" "$(printf '%s\n' "$out" | grep ' pref 5016 ' | grep -vc 'uidrange 1051-1051') $(printf '%s\n' "$out" | grep ' pref 5016 ' | grep -c -e 'fwmark 0x6c/' -e 'fwmark 0x6d/' -e 'lookup 1038' -e 'lookup 1039')"
+    check "the check itself refuses ipproto and dport" "2" "$(bad "-4 rule add pref 5016 iif lo ipproto tcp lookup 1028
+-4 rule add pref 5016 iif lo dport 853 lookup 1028
+-4 rule add pref 5016 iif lo uidrange 1051-1051 to 10.0.0.0/8 lookup 1028" | grep -c .)"
+    sed -i '/^1036 /d; /^1037 /d; /^1038 /d; /^1039 /d' "$WGS_RT_TABLES"
+    rm -f "$RUN/rules_all.sh"
+fi
+
 
 if want action_toggle; then
     echo "action_toggle: the manager's Action button turns the tunnel off, then the last one on again; switch NAME is up NAME"

@@ -77,6 +77,7 @@ your Wi-Fi or mobile network → VPN server → internet
 | 5010–5013 | Local destinations stay local: Wi-Fi LAN, hotspot devices, the local range of every other network |
 | 5014 | Android's own network check (NetworkStack) and the captive portal login page stay on the network they are for |
 | 5015 | Google Pay: Google Play services' connections to the addresses of Google's payment server go out through your network (setting *Google Pay around the tunnel*); also while the kill switch blocks |
+| 5016 | Wi-Fi only: Private DNS (Android's resolver, uid 1051 - DNS over TLS on 853 and DNS over HTTPS on 443, for every app) to a private address (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) stays on the Wi-Fi it is for; IPv4 only; also while the kill switch blocks. A Private DNS host name that gives your home router's address (a hotspot that is itself on your home Wi-Fi) keeps working; the tunnel cannot reach your LAN. On mobile data it stays in the tunnel (a carrier resolver there must not get it). With Private DNS on *Automatic*, a Wi-Fi resolver at a private address beyond the phone's subnet that answers DNS over TLS gets those lookups outside the tunnel too. A Private DNS server at a private address inside the tunnel (the VPN server's own resolver) is not reached on Wi-Fi |
 | 5020 | Everything not bound to one network → the tunnel |
 | 5021 | Everything bound to the current default network → the tunnel |
 | 5022 | Everything bound to another internet network (mobile data in the background, a Wi-Fi not yet in use) → the tunnel |
