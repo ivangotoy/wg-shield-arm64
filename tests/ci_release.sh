@@ -503,7 +503,9 @@ for mode in vc_ok vc_lowered vc_published vc_nojson vc_nokey vc_badjson vc_badvc
         notes_big) { printf '%s\n' '# Changelog' '' '### Fork fixes after 1.0-ci4' '' '* a fix'
             python3 -I -c 'print("\n".join("\u2014" * 100 for _ in range(250)))'; printf '%s\n' '' '---' '' '## 0.9'; } > "$R/seed/CHANGELOG.md" ;;
         notes_real) cp "$TREE/CHANGELOG.md" "$R/seed/CHANGELOG.md"
-            nv=$(sed '/^---/,$d' "$TREE/CHANGELOG.md" | sed -n 's/^### Fork fixes after //p' | tail -n 1) ;;
+            # the newest: the last such heading of the first part between "---"
+            # lines that has one (an upstream section without fork fixes may come first)
+            nv=$(awk '/^---/ { if (v != "") exit; next } sub(/^### Fork fixes after /, "") { v = $0 } END { print v }' "$TREE/CHANGELOG.md") ;;
     esac
     vc=5; [ "$mode" = vc_lowered ] && vc=3
     printf '%s\n' id=demo name=Demo version=1.0-ci4 "versionCode=$vc" "updateJson=$FORGE/o/r/raw/branch/main/update.json" > "$R/seed/module.prop"

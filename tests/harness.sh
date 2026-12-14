@@ -3116,6 +3116,7 @@ EOF
     chmod 755 "$RUN/gu/pm" "$RUN/gu/ping"
     conf "$WGS_DL/wg-GU-1.conf" 203.0.113.102:51820
     ctl import wg-GU-1.conf >/dev/null
+    WGS_PM="$RUN/gu/pm" WGS_PING="$RUN/gu/ping" ctl set gpay 1 >/dev/null
     date +%s > "$STATE/fake_hs"
     WGS_PM="$RUN/gu/pm" WGS_PING="$RUN/gu/ping" ctl up wg-GU-1 >/dev/null
     check "Play services' uids of both users" "10123 60123" "$(cat "$STATE/gpay_uid")"
@@ -3128,6 +3129,66 @@ EOF
     fi
     WGS_PM="$RUN/gu/pm" WGS_PING="$RUN/gu/ping" ctl down >/dev/null
     rm -rf "$RUN/gu"
+fi
+
+if want gpay_pass; then
+    echo "gpay_pass: a tick with the tunnel up makes a second rules pass only with Google Pay on"
+    reset_state
+    # rules_sync reads "ip -6 rule" once (rules_sig): this ip counts those reads
+    mkdir -p "$RUN/gx"
+    printf '#!/bin/sh\necho "package:com.google.android.gms uid:10123"\n' > "$RUN/gx/pm"
+    printf '%s\n' '#!/bin/sh' 'for a; do :; done' '[ "$a" = payments-pa.googleapis.com ] || exit 1' \
+        'echo "PING $a (192.0.2.40) from 10.2.0.2 wgs0: 56(84) bytes of data."' 'exit 1' > "$RUN/gx/ping"
+    printf '%s\n' '#!/bin/sh' "[ \"\$*\" = '-6 rule' ] && echo x >> \"$RUN/gx/n\"" "exec \"$WGS_IP\" \"\$@\"" > "$RUN/gx/ip"
+    chmod 755 "$RUN/gx/pm" "$RUN/gx/ping" "$RUN/gx/ip"
+    gx() { WGS_PM="$RUN/gx/pm" WGS_PING="$RUN/gx/ping" $TSH "$MOD/ctl.sh" "$@"; }
+    gxn() { : > "$RUN/gx/n"; WGS_IP="$RUN/gx/ip" gx status >/dev/null 2>&1; grep -c . "$RUN/gx/n"; }
+    conf "$WGS_DL/wg-GX-1.conf" 203.0.113.103:51820
+    ctl import wg-GX-1.conf >/dev/null
+    # Google Pay around the tunnel is on by default in this fork: off first
+    gx set gpay 0 >/dev/null
+    date +%s > "$STATE/fake_hs"
+    gx up wg-GX-1 >/dev/null; gxn >/dev/null
+    gx_off=$(gxn)
+    gx set gpay 1 >/dev/null; gxn >/dev/null
+    gx_on=$(gxn)
+    check "up, a steady tick: one more rules pass with Google Pay on than off" "up 1" "$(st state) $((gx_on - gx_off))"
+    gx set gpay 0 >/dev/null; gx down >/dev/null
+    rm -rf "$RUN/gx"
+fi
+
+if want gone_table; then
+    echo "gone_table: a table name netd already dropped never stops the rules batch"
+    reset_state
+    conf "$WGS_DL/wg-GT-1.conf" 203.0.113.104:51820
+    ctl import wg-GT-1.conf >/dev/null
+    date +%s > "$STATE/fake_hs"
+    ctl up wg-GT-1 >/dev/null
+    gt_rules() { $TSH -c '. "$WGS_MODDIR/sh/common.sh"; . "$WGS_MODDIR/sh/tunnels.sh"; . "$WGS_MODDIR/sh/net.sh"; '"$1"; }
+    # a network that is going: its 16000 rule still named its table, rt_tables
+    # no longer has the name (tbl_num gives the name back)
+    gt_w=$(gt_rules 'DEF=""; T_EPIP=""; EXTRA="0x99:gonetable 0x98:1098"; GPAY_W=""; rules_want 1')
+    check "rules_want: no 5013/5014 with a table name gone, 5022 kept; a numbered one complete" "0 2 2 2" "$(printf '%s\n' "$gt_w" | grep -c 'lookup gonetable') $(printf '%s\n' "$gt_w" | grep -c 'pref 5022 .*fwmark 0x99/') $(printf '%s\n' "$gt_w" | grep -c 'pref 5013 .*fwmark 0x98/0xffff lookup 1098') $(printf '%s\n' "$gt_w" | grep -c 'pref 5022 .*fwmark 0x98/')"
+    # the same for a Wi-Fi's 5016 (Private DNS): a gone wlan* name gets none,
+    # in rules_want and in fast_capture
+    gt_w=$(gt_rules 'DEF=""; NID=""; T_EPIP=""; EXTRA="0x96:wlan9"; GPAY_W=""; rules_want 1')
+    gt_rules 'fast_capture "16000:	from all fwmark 0x10095/0x1ffff iif lo lookup wlan8"'
+    check "a Wi-Fi with its table name gone: no 5016 (rules_want, fast_capture), 5022 kept" "0 0 2 1" "$(printf '%s\n' "$gt_w" | grep -c 'pref 5016') $(grep -c 'pref 5016 .*fwmark 0x95/' "$STATE/rules.fast" 2>/dev/null) $(printf '%s\n' "$gt_w" | grep -c 'pref 5022 .*fwmark 0x96/') $(grep -c '^-4 rule add pref 5022 .*fwmark 0x95/' "$STATE/rules.fast" 2>/dev/null)"
+    # ip_batch: a line with an unknown name first, a good one after it
+    printf '%s\n' "-4 rule add pref 5013 iif lo fwmark 0x97/0xffff lookup gonetable suppress_prefixlength 0" "-4 rule add pref 5022 iif lo fwmark 0x97/0xffff lookup 51820" > "$RUN/gt.batch"
+    gt_rules "ip_batch '$RUN/gt.batch'"
+    check "ip_batch: the add with a gone name left out, the next line still added" "0 1" "$(ip rule | grep -c 'fwmark 0x97/0xffff lookup gonetable') $(ip rule | grep -c '^5022:.*fwmark 0x97/0xffff')"
+    ip rule del pref 5022 fwmark 0x97/0xffff 2>/dev/null
+    # what the phone showed: rules.want still lists a gone network with its
+    # table NAME (rt_tables lost it) and its 5022; the next sync must delete it
+    ip rule add pref 5022 iif lo fwmark 0x99/0xffff lookup 51820
+    printf '%s\n' "-4 rule add pref 5013 iif lo fwmark 0x99/0xffff lookup gonetable suppress_prefixlength 0" "-4 rule add pref 5014 iif lo fwmark 0x99/0xffff uidrange 1073-1073 lookup gonetable" "-4 rule add pref 5022 iif lo fwmark 0x99/0xffff lookup 51820" >> "$STATE/rules.want"
+    : > "$STATE/rules.dirty"
+    gt_warn0=$(grep -c 'rules check' "$WGS_DATA/logs/wg-shield.log")
+    ctl status >/dev/null
+    check "a gone network's 5022 deleted at the next sync, no rules-check warning" "up 0 0" "$(st state) $(ip rule | grep -c 'fwmark 0x99/0xffff') $(( $(grep -c 'rules check' "$WGS_DATA/logs/wg-shield.log") - gt_warn0 ))"
+    ctl down >/dev/null
+    rm -f "$RUN/gt.batch"
 fi
 
 if want speedmerge; then
