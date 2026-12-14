@@ -1968,6 +1968,9 @@ EOF
     ctl set gpay 1 >/dev/null
     check "set gpay 1: one rule for Play services' uid to the address ping resolved" "up 1 1 1" "$(st state) $(st gpay) $(r15) $(ip rule | grep -c '^5015:.* to 192.0.2.10 .*uidrange 10123-10123 lookup 1028')"
     check "Play services to the payment server: the Wi-Fi; another app to it: the tunnel" "wlan0 wgs0" "$(gms 192.0.2.10) $(app 192.0.2.10)"
+    # diag: Play services' uid and the address the lookup found
+    gp_d=$(ctl diag 2>&1 | awk '/^== Google Pay/ { f = 1; next } /^$/ { f = 0 } f')
+    check "diag: Google Pay's uid and the payment server's address" "1 1" "$(printf '%s\n' "$gp_d" | grep -cx 'uids: 10123') $(printf '%s\n' "$gp_d" | grep -c '^4 192\.0\.2\.10 [0-9][0-9]*$')"
     check "Play services to anything else: the tunnel" "wgs0 wgs0 wlan0" "$(gms 192.0.2.99) $(gms 1.1.1.1) $(gms 192.0.2.10)"
     check "resolved through ping bound to wgs0, logged" "1 4 -4 -c 1 -w 1 -I wgs0 payments-pa.googleapis.com 1 1" "$(calls 4) $(head -n 1 "$RUN/gp.calls") $(logn 'payments-pa.googleapis.com is 192.0.2.10') $(logn 'Play services (uid 10123)')"
     check "no IPv6 on the network: no IPv6 lookup, no IPv6 rule" "1 0 0" "$(calls 4) $(calls 6) $(r15v6)"
@@ -4003,6 +4006,9 @@ if want test_stale; then
     sleep 30 & tester=$!
     echo "$tester" > "$STATE/test.lock/pid"; ctl status >/dev/null
     check "a test still running: nothing touched" "link 2 1 1 1 lock prog" "$(left)"
+    # diag names them under our rules, IPv4 and IPv6
+    ts_d=$(ctl diag 2>&1 | awk '/^== our rules/ { f = 1; next } /^$/ { f = 0 } f')
+    check "diag: a running test's rules 4990 / 4991 under our rules" "1 1 1" "$(printf '%s\n' "$ts_d" | grep -c '^4990:.* to 198\.51\.100\.9 .*lookup 1028') $(printf '%s\n' "$ts_d" | grep -c '^4991:.* oif wgt0 lookup 51821') $(printf '%s\n' "$ts_d" | grep -c '^v6 4990:.* to 2001:db8::9 .*lookup 1028')"
     kill "$tester" 2>/dev/null; wait "$tester" 2>/dev/null
     ctl status >/dev/null
     check "the test killed: the next tick removes its link, rules, table, files and lock" "- 0 0 0 0 - -" "$(left)"

@@ -31,6 +31,7 @@ Fixes after 2.10 - by [ivangotoy](https://github.com/ivangotoy) (PR #6).
 ### Fork fixes after 2.10-ci25
 
 * **WebUI: the banner shows a long message whole** - it was cut to one line with *...*, so the reason of an error (e.g. *the server address is IPv6 - this network has no IPv6, or IPv6 is off on this phone*) or a recovery step ended mid-sentence on a phone. It now wraps over more lines, as the message at the bottom does since 2.10.1
+* **Report (`ctl.sh diag`, Copy report): the speed test's rules and Google Pay** - *our rules* listed only 5000-5099, so rules 4990 / 4991 of a running speed test (or of a stopped one before the next check removes them) never showed. They are listed now, IPv4 and IPv6. A new part *Google Pay* gives Play services' uids and the payment server's addresses the last lookups found (rule 5015 is made from them), or why there are none
 
 ---
 

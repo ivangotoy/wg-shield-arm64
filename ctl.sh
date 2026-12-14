@@ -580,13 +580,21 @@ case "$cmd" in
         else
             echo; echo "== wg (keys hidden)"; "$WG" show "$IFACE" 2>&1 | grep -viE 'private key|preshared'
         fi
-        echo; echo "== our rules"; "$IP" rule 2>/dev/null | grep -E '^50[0-9][0-9]:'; "$IP" -6 rule 2>/dev/null | grep -E '^50[0-9][0-9]:' | sed 's/^/v6 /'
+        # 4990/4991: a speed test's (sh/speed.sh), while one runs or what a stopped one left
+        echo; echo "== our rules"; "$IP" rule 2>/dev/null | grep -E '^(499[01]|50[0-9][0-9]):'; "$IP" -6 rule 2>/dev/null | grep -E '^(499[01]|50[0-9][0-9]):' | sed 's/^/v6 /'
         echo; echo "== table $TABLE"; "$IP" route show table "$TABLE" 2>/dev/null
         echo; echo "== DNS (nat OUTPUT port 53 and our chains)"; _nat_dump "$IPTS" "$IPT" | grep -E 'wgs_dns|--dport 53'
         [ -f "$STATE/dns6.want" ] && _nat_dump "$IPTS6" "$IPT6" | grep -E 'wgs_dns|--dport 53' | sed 's/^/v6 /'
         echo; echo "== rules wanted ($(grep -c . "$STATE/rules.want" 2>/dev/null))"; sed 's/ rule add pref / /' "$STATE/rules.want" 2>/dev/null
         echo "key $(cat "$STATE/rules.key" 2>/dev/null)"
         echo "kept on their own network (uids): $(cat "$STATE/exempt_uids" 2>/dev/null || echo "$NETSTACK_UID (package manager not asked yet)")"
+        # Google Pay around the tunnel (rule 5015): Play services' uids and the payment
+        # server's addresses as the last lookups found them (sh/net.sh gpay_*)
+        echo; echo "== Google Pay (Play services uids; payment server: family address seen-at)"
+        if [ ! -f "$STATE/gpay_uid" ]; then echo "uids: package manager not asked yet"
+        elif [ -n "$(cat "$STATE/gpay_uid" 2>/dev/null)" ]; then echo "uids: $(cat "$STATE/gpay_uid")"
+        else echo "uids: none (Play services not installed)"; fi
+        if [ -s "$STATE/gpay" ]; then cat "$STATE/gpay"; else echo "addresses: none yet"; fi
         echo; echo "== networks (netId interface class table)"; tail -n +3 "$STATE/nets" 2>/dev/null
         if mon_pid=$(cat "$STATE/monitor.pid" 2>/dev/null) && [ -n "$mon_pid" ] && kill -0 "$mon_pid" 2>/dev/null; then
             echo "network change watch: running (pid $mon_pid)"; else echo "network change watch: not running"; fi
