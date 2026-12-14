@@ -172,6 +172,13 @@ process.on('exit', () => { if (!asyncDone) { console.log('  FAIL the openExt che
   ctx.document = { getElementById: id => sEls[id] || (sEls[id] = { classList: { contains: () => false, toggle: () => {} }, checked: null, value: '', textContent: '', className: '' }), querySelectorAll: () => [], activeElement: null };
   const gp = s => { vm.runInContext('renderSettings', ctx)(s); return sEls['cb-gp'].checked; };
   check('settings: Google Pay box on without a gpay key, on with gpay=1, off with gpay=0', [gp({}), gp({ gpay: '1' }), gp({ gpay: '0' })].join() === 'true,true,false');
+  // the banner (an error's reason, a recovery step) and the toast show a long
+  // message whole: every style rule of theirs wraps, none cuts it to one line
+  const css = html.slice(html.indexOf('<style>'), html.indexOf('</style>'));
+  const rules = sel => [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].filter(m => m[1].split(',').some(s => ((s.trim() + ' ').match(/^[#.]?[\w-]+/) || [''])[0] === sel)).map(m => m[2]);
+  const cut = d => /white-space:\s*nowrap|text-overflow:\s*ellipsis/.test(d);
+  const wraps = sel => { const r = rules(sel); return r.length > 0 && !r.some(cut) && r.some(d => /overflow-wrap:\s*anywhere/.test(d)); };
+  check('banner and toast: a long message wraps, never cut to one line', wraps('#banner') && wraps('.toast'));
   // speed test: the page waits for `ctl test` as long as its box can take -
   // per tunnel of the box (every type, as speed.sh test_in_box counts them)
   const ctl0 = ctx.ctl, tc = [];

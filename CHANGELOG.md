@@ -28,6 +28,10 @@ Fixes after 2.10 - by [ivangotoy](https://github.com/ivangotoy) (PR #6).
 * README and Help: every reason for *Error* is named; what rule 5000 sends outside the tunnel (every connection to the tunnel server's own address); *Kill switch on error* names Google Pay around the tunnel
 * `.gitignore`: the binaries and downloaded sources of `build.sh`
 
+### Fork fixes after 2.10-ci25
+
+* **WebUI: the banner shows a long message whole** - it was cut to one line with *...*, so the reason of an error (e.g. *the server address is IPv6 - this network has no IPv6, or IPv6 is off on this phone*) or a recovery step ended mid-sentence on a phone. It now wraps over more lines, as the message at the bottom does since 2.10.1
+
 ---
 
 ## 2.10

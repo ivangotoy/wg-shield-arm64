@@ -52,7 +52,7 @@
     #busy-bar::after { content: ''; position: absolute; top: 0; bottom: 0; left: -40%; width: 40%; background: var(--acc); opacity: 0; }
     #busy-bar.on::after { opacity: .9; animation: busySlide 1s linear infinite; }
     @keyframes busySlide { from { left: -40%; } to { left: 100%; } }
-    #banner { padding: 4px 12px; font-size: 10px; letter-spacing: .4px; text-align: center; border-bottom: 1px solid var(--border); flex-shrink: 0; background: #07151d; color: var(--acc); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #banner { padding: 4px 12px; font-size: 10px; letter-spacing: .4px; text-align: center; border-bottom: 1px solid var(--border); flex-shrink: 0; background: #07151d; color: var(--acc); white-space: normal; overflow-wrap: anywhere; line-height: 1.4; }
     #banner.b-warn { background: #1f0c00; color: var(--amber); }
     #banner.b-error { background: #1a0005; color: var(--red); }
     #banner.b-idle { background: var(--dim); color: var(--muted); }
