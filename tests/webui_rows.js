@@ -50,6 +50,26 @@ if (process.argv[3]) {
   check(`files: names whole (${JSON.stringify(got)})`, JSON.stringify(got) === JSON.stringify(want));
   check('files: size, time and count are numbers', rows.length > 0 && rows.every(x => /^\d+$/.test(x.size) && /^\d+$/.test(x.mtime) && /^\d+$/.test(x.n)));
 }
+// the button an action marks as working is the one tapped for it: a tap on a
+// switch or the select (no button) after a tab must not mark that tab (its
+// .working takes its pointer events for the whole action)
+{
+  const L = {};
+  const el = () => { const c = new Set(); return { c, classList: { add: x => c.add(x), remove: x => c.delete(x), contains: x => c.has(x), toggle() {} } }; };
+  const tab = el(), any = el();
+  const doc = { addEventListener: (t, f) => { (L[t] = L[t] || []).push(f); }, getElementById: () => any, body: { contains: () => true, classList: any.classList }, querySelector: () => stub, querySelectorAll: () => [] };
+  const c2 = { document: doc, window: {}, localStorage: stub, navigator: stub, location: stub, setInterval: () => 0, setTimeout: () => 0, performance: { now: () => 0 }, console, ksu: { exec: () => '' }, atob: s => Buffer.from(s, 'base64').toString('binary'), TextDecoder };
+  vm.createContext(c2);
+  vm.runInContext(js, c2);
+  const down = b => (L.pointerdown || []).forEach(f => f({ target: { closest: s => s === 'button' ? b : null } }));
+  down(tab);
+  down(null);
+  vm.runInContext('ctl', c2)('set killswitch 1').catch(() => {});
+  check('a switch tapped after a tab: the tab is not marked working', (L.pointerdown || []).length > 0 && !tab.c.has('working'));
+  down(tab);
+  vm.runInContext('ctl', c2)('set killswitch 0').catch(() => {});
+  check('a button tapped for an action is marked working', tab.c.has('working'));
+}
 // openExt: the outside site goes to the browser through am start; when that
 // fails (no root bridge, an exception, a non-zero exit, am's "Error:" line)
 // the page says so (toast), in both forms of ksu.exec. Async: every check

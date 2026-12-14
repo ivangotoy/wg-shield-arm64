@@ -547,7 +547,9 @@ async function sh(cmd, timeoutMs) {
 
 // ── One action at a time, with visible feedback ─────────────────────────
 let _pressed = null, _pressedAt = 0, _busyN = 0, _fgEndedAt = 0;
-document.addEventListener('pointerdown', e => { const b = e.target.closest && e.target.closest('button'); if (b) { _pressed = b; _pressedAt = Date.now(); } }, true);
+// every tap records its button, or none (a switch, the select): an action
+// started without a button must not mark the last button tapped
+document.addEventListener('pointerdown', e => { _pressed = (e.target.closest && e.target.closest('button')) || null; _pressedAt = Date.now(); }, true);
 const BG_CMD = /^(poll|files|backupinfo|log \d)/;
 const LOCK_FREE = '.tab, .fbtn:not(.clr), .cbox, .chips button';
 document.addEventListener('click', e => {

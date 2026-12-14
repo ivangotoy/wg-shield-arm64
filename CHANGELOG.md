@@ -37,6 +37,10 @@ Fixes after 2.10 - by [ivangotoy](https://github.com/ivangotoy) (PR #6).
 
 * **Help: rule 5016 in the list of what stays outside the tunnel** - *Limits* → *No per-app bypass* named every exception but Android's Private DNS to a private address on a Wi-Fi (rule 5016); it is named now, as in section 3
 
+### Fork fixes after 2.10.1-ci27
+
+* **WebUI: a switch or *Check every* no longer makes the last tapped button pulse** - an action marks the button tapped for it as working (it pulses and takes no taps until the action ends); a switch or the select has no button, so the last button tapped before it (a tab, for example) was marked instead and could not be tapped meanwhile. Now only the button of that tap is marked
+
 ---
 
 ## 2.10
