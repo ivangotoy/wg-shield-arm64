@@ -1,6 +1,6 @@
 # WG Shield Arm64 - routing (plain Linux policy routing, invisible to Android)
 #
-# Our ip rules sit before netd's (prefs 5000-5021, netd starts at 10000):
+# Our ip rules sit before netd's (prefs 5000-5022, netd starts at 10000):
 #   5000  iif lo to <endpoint>/32          lookup <default net table>   tunnel's own UDP
 #         (an IPv6 endpoint: the same rule in the IPv6 rules, to <endpoint>/128)
 #   5001  iif lo to <resolver>/32 uidrange 0-0 dport 53 lookup <default net table>
@@ -636,7 +636,7 @@ fast_capture() {
     {
         echo "-4 rule add pref 5022 iif lo fwmark $_n/0xffff lookup $TABLE"
         echo "-6 rule add pref 5022 iif lo fwmark $_n/0xffff $_v6"
-        # its table by number only (see rules_want)
+        # its table by number only (see rules_want; an empty _t returned above)
         case "$_t" in *[!0-9]*) : ;; *)
         for fam in -4 -6; do
             echo "$fam rule add pref 5013 iif lo fwmark $_n/0xffff lookup $_t suppress_prefixlength 0"
