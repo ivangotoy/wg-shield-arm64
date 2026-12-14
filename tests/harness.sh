@@ -2074,6 +2074,9 @@ EOF
     export WGS_PM="$FAKES/pm-nogms"
     ctl import wg-GP-1.conf >/dev/null; date +%s > "$STATE/fake_hs"; ctl up wg-GP-1 >/dev/null
     check "no Play services uid: no lookup, no rule, said once in the log" "up 0 0 1" "$(st state) $(calls 4) $(r15) $(logn 'Play services is not installed')"
+    # diag: why there is no uid and no address
+    gp_d=$(ctl diag 2>&1 | awk '/^== Google Pay/ { f = 1; next } /^$/ { f = 0 } f')
+    check "diag: Play services not installed, no addresses yet" "1 1 2" "$(printf '%s\n' "$gp_d" | grep -cx 'uids: none (Play services not installed)') $(printf '%s\n' "$gp_d" | grep -cx 'addresses: none yet') $(printf '%s\n' "$gp_d" | grep -c .)"
     # installed later: "not installed" is asked again after the interval
     # (the file's age), not at every tick; a package manager without an
     # answer then is not asked again at the next tick either
@@ -2094,6 +2097,9 @@ EOF
     export WGS_PM="$FAKES/pm-none"
     ctl import wg-GP-1.conf >/dev/null; date +%s > "$STATE/fake_hs"; ctl up wg-GP-1 >/dev/null
     b="$(calls 4) $(r15) $([ -f "$STATE/gpay_uid" ] && echo yes || echo no)"
+    # diag: the package manager has not answered yet
+    gp_d=$(ctl diag 2>&1 | awk '/^== Google Pay/ { f = 1; next } /^$/ { f = 0 } f')
+    check "diag: Play services' uid not asked yet, no addresses yet" "1 1 2" "$(printf '%s\n' "$gp_d" | grep -cx 'uids: package manager not asked yet') $(printf '%s\n' "$gp_d" | grep -cx 'addresses: none yet') $(printf '%s\n' "$gp_d" | grep -c .)"
     export WGS_PM="$FAKES/pm-gms"; ctl status >/dev/null
     check "uid lookup without an answer: no rule, no lookup; once pm answers: the rule" "0 0 no 1 1 wlan0" "$b $(calls 4) $(r15) $(gms 192.0.2.10)"
     ctl down >/dev/null
