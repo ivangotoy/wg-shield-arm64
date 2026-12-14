@@ -176,7 +176,8 @@ process.on('exit', () => { if (!asyncDone) { console.log('  FAIL the openExt che
   // message whole: every style rule of theirs wraps, none cuts it to one line
   const css = html.slice(html.indexOf('<style>'), html.indexOf('</style>'));
   const rules = sel => [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].filter(m => m[1].split(',').some(s => ((s.trim() + ' ').match(/^[#.]?[\w-]+/) || [''])[0] === sel)).map(m => m[2]);
-  const cut = d => /white-space:\s*nowrap|text-overflow:\s*ellipsis/.test(d);
+  // (white-space: pre keeps one line too; pre-wrap and pre-line wrap)
+  const cut = d => /white-space:\s*(nowrap|pre)(?![\w-])|text-overflow:\s*ellipsis/.test(d);
   const wraps = sel => { const r = rules(sel); return r.length > 0 && !r.some(cut) && r.some(d => /overflow-wrap:\s*anywhere/.test(d)); };
   check('banner and toast: a long message wraps, never cut to one line', wraps('#banner') && wraps('.toast'));
   // speed test: the page waits for `ctl test` as long as its box can take -
