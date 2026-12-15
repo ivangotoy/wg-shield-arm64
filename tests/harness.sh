@@ -3966,6 +3966,28 @@ if want delbackup_log; then
     echo mine > "$WGS_BACKUP_ROOT/notes.txt"
     ctl delbackup >/dev/null
     check "a file of the user's own stays, the zip goes" "mine no" "$(cat "$WGS_BACKUP_ROOT/notes.txt" 2>/dev/null) $([ -e "$WGS_BACKUP_ROOT/wg-shield-backup.zip" ] && echo yes || echo no)"
+    # a backup running (the lock held, its temp zip half written; its gzip
+    # waits for bk-go): backupinfo (the WebUI's Tunnels tab) leaves the temp
+    # zip alone, delbackup waits for the lock and answers busy
+    ctl backup >/dev/null; rm -f "$RUN/bk-go"
+    cat > "$FAKES/bbhold" <<EOF
+#!/bin/sh
+a=\$1; shift
+if [ "\$a" = gzip ] && [ -s "$WGS_BACKUP_ROOT/.wg-shield-backup.zip.tmp" ]; then
+    while [ ! -f "$RUN/bk-go" ]; do sleep 0.05; done
+fi
+exec "\$a" "\$@"
+EOF
+    chmod 755 "$FAKES/bbhold"
+    WGS_BB="$FAKES/bbhold" ctl backup > "$RUN/bk-out" 2>&1 & bp=$!
+    _n=0; while [ ! -s "$WGS_BACKUP_ROOT/.wg-shield-backup.zip.tmp" ] && [ "$_n" -lt 100 ]; do sleep 0.1; _n=$((_n + 1)); done
+    ctl backupinfo >/dev/null
+    b=$([ -s "$WGS_BACKUP_ROOT/.wg-shield-backup.zip.tmp" ] && echo yes || echo no)
+    # its 1 s waits shortened (ctl_lock waits 20 x 1 s)
+    out=$($TSH -c "sleep() { command sleep 0.1; }; . \"\$WGS_MODDIR/ctl.sh\"" ctl delbackup 2>&1)
+    : > "$RUN/bk-go"; wait "$bp"
+    check "a backup running: backupinfo keeps its temp zip, delbackup busy, the backup ends ok, the zip there" "yes 0 busy - try again 1 yes" "$b $(echo "$out" | kv ok) $(echo "$out" | sed -n 's/^error=//p') $(kv ok < "$RUN/bk-out") $([ -f "$WGS_BACKUP_ROOT/wg-shield-backup.zip" ] && echo yes || echo no)"
+    check "after it: backupinfo sees the backup, delbackup deletes it" "1 1" "$(ctl backupinfo | kv exists) $(ctl delbackup | kv deleted)"
     rm -rf "$WGS_BACKUP_ROOT"
     # log: a line count, a bad count (40 lines), clear
     lg="$WGS_DATA/logs/wg-shield.log"

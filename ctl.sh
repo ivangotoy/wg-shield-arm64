@@ -330,7 +330,9 @@ case "$cmd" in
         exit "$rc"
         ;;
     backupinfo)
-        bk_fix
+        # a backup holds the lock while it writes its temp zip: leftovers only
+        # when the lock is free (the WebUI asks this without waiting)
+        if lock_try; then bk_fix; lock_release; fi
         n=$(bk_count)
         echo "ok=1"; echo "file=$BKZIP"
         if [ "$n" -gt 0 ]; then
@@ -341,11 +343,14 @@ case "$cmd" in
         fi
         ;;
     delbackup)
+        # not while a backup runs: its last step would put the zip back
+        ctl_lock
         bk_fix
         [ -f "$BKZIP" ] || fail "no backup"
         rm -f "$BKZIP" || fail "cannot delete $BKZIP"
         rm -rf "$BACKUP_ROOT/backup"
         rmdir "$BACKUP_ROOT" 2>/dev/null
+        lock_release
         wlog INFO "ctl: backup deleted"
         echo "ok=1"; echo "deleted=1"
         ;;
