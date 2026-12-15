@@ -29,7 +29,7 @@ rm -f "$CONF".tmp.* "$FAVS".tmp.* "$DATA"/speedtest.tmp.* \
 for f in "$TUNDIR"/*.conf.tmp.*; do
     case "$f" in *.conf) ;; *) rm -f "$f" ;; esac
 done
-rm -f "$STATE/status" "$STATE/pause_until" "$STATE/loaded" "$STATE/tunnel.info" \
+rm -f "$STATE/status" "$STATE/pause_until" "$STATE/pause_end" "$STATE/loaded" "$STATE/tunnel.info" \
       "$STATE/rules.key" "$STATE/rules.sig" "$STATE/up_since" "$STATE/last_state" \
       "$STATE/watchdog.pid" "$STATE/boot.log" "$STATE/nets" "$STATE/last_nets" \
       "$STATE/monitor.pid" "$STATE/events" "$STATE/rules.want" "$STATE/rules.bad" "$STATE/rules.fast" "$STATE/rules.dirty" \

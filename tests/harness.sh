@@ -521,12 +521,56 @@ if want pause; then
     ctl import wg-DE-2.conf >/dev/null
     date +%s > "$STATE/fake_hs"
     ctl up wg-DE-2 >/dev/null
+    desc() { sed -n 's/^description=.*Status: //p' "$MOD/module.prop"; }
+    b=$(date -d "@$(( $(date +%s) + 300 ))" +%H:%M)
     ctl pause 5 >/dev/null
+    a=$(date -d "@$(( $(date +%s) + 300 ))" +%H:%M)
     check "paused" paused "$(st state)"
     check "paused = direct" wlan0 "$(route_of)"
+    d=$(desc)
+    case "$d" in "⏸️ Paused until $b · direct connection"|"⏸️ Paused until $a · direct connection"|"⏸️ Paused until tomorrow $b · direct connection"|"⏸️ Paused until tomorrow $a · direct connection") d=ok ;; esac
+    check "the card says when the pause ends (the clock now + 5 min)" ok "$d"
     ctl resume >/dev/null
     check "resumed" up "$(st state)"
     check "resumed = tunnel" wgs0 "$(route_of)"
+    check "resumed: the end time is gone, the card says protected" "no 🟢 Protected · wg-DE-2" "$([ -e "$STATE/pause_end" ] && echo yes || echo no) $(desc)"
+    # a date that answers the clock (PD_HMS) and the year (PD_YEAR) as asked
+    mkdir -p "$RUN/pdate"
+    cat > "$RUN/pdate/date" <<EOF
+#!/bin/sh
+case "\$*" in
+    +%Y) [ -z "\$PD_YEAR" ] || { echo "\$PD_YEAR"; exit 0; } ;;
+    "+%H %M %S") [ -z "\$PD_HMS" ] || { echo "\$PD_HMS"; exit 0; } ;;
+esac
+exec "$(command -v date)" "\$@"
+EOF
+    chmod 755 "$RUN/pdate/date"
+    pctl() { local hms=$1 yr=$2; shift 2; PATH="$RUN/pdate:$PATH" PD_HMS="$hms" PD_YEAR="$yr" ctl "$@"; }
+    pctl "14 30 00" "" pause 5 >/dev/null
+    check "paused at 14:30 for 5 min: the card says until 14:35" "⏸️ Paused until 14:35 · direct connection" "$(desc)"
+    i=$(ls -i "$MOD/module.prop")
+    pctl "03 07 00" "" status >/dev/null; pctl "03 07 00" "" status >/dev/null
+    check "later checks do not rewrite the card" "$i ⏸️ Paused until 14:35 · direct connection" "$(ls -i "$MOD/module.prop") $(desc)"
+    pctl "08 09 59" "" pause 60 >/dev/null
+    check "paused again while paused (at 08:09:59 for 1 h): the new end, until 09:09" "⏸️ Paused until 09:09 · direct connection" "$(desc)"
+    pctl "20 00 00" "" pause 600 >/dev/null
+    check "paused at 20:00 for 10 h: until tomorrow 06:00" "⏸️ Paused until tomorrow 06:00 · direct connection" "$(desc)"
+    pctl "23 59 30" "" pause 1 >/dev/null
+    check "paused at 23:59:30 for 1 min: until tomorrow 00:00" "⏸️ Paused until tomorrow 00:00 · direct connection" "$(desc)"
+    pctl "14 30 00" 1970 pause 5 >/dev/null
+    check "paused before the clock is set: no time, no end file" "paused no ⏸️ Paused · direct connection" "$(st state) $([ -e "$STATE/pause_end" ] && echo yes || echo no) $(desc)"
+    pctl "14 30 00" "" pause 5 >/dev/null
+    echo $(( $(cut -d. -f1 /proc/uptime) - 1 )) > "$STATE/pause_until"
+    ctl status >/dev/null
+    check "the pause runs out: the end time is gone, the card says protected" "up no 🟢 Protected · wg-DE-2" "$(st state) $([ -e "$STATE/pause_end" ] && echo yes || echo no) $(desc)"
+    pctl "14 30 00" "" pause 5 >/dev/null
+    ctl down >/dev/null
+    check "tunnel off while paused: the end time is gone" "off no" "$(st state) $([ -e "$STATE/pause_end" ] && echo yes || echo no)"
+    ctl up wg-DE-2 >/dev/null
+    pctl "14 30 00" "" pause 5 >/dev/null
+    $TSH "$MOD/post-fs-data.sh" >/dev/null 2>&1
+    check "a reboot ends the pause and its end time" "no no" "$([ -e "$STATE/pause_until" ] && echo yes || echo no) $([ -e "$STATE/pause_end" ] && echo yes || echo no)"
+    ctl status >/dev/null
     ctl remove wg-DE-2 >/dev/null
     check "removing the active tunnel turns it off" off "$(st state)"
     check "off = direct" wlan0 "$(route_of)"

@@ -53,7 +53,7 @@ Android sees no VPN - no key icon, no `VpnService`, nothing an app can detect or
 - **Trusted Wi-Fi** (opt-in; Settings → Trusted Wi-Fi, or `ctl.sh trust add <Wi-Fi name>`) - on a Wi-Fi you name (home, work) the tunnel turns itself off: direct connection, no kill switch, nothing of the module's routing left. On any other network it comes back by itself. The name must match exactly (case, spaces); Android 12 and newer (the name is read from `cmd wifi status`). Any access point can use the same name, so a name is no proof of the network: trust only names you would also trust under a stranger's access point
 - **Local stays local** - your Wi-Fi LAN (router, printer, SSH from a laptop) and hotspot devices are reached directly
 - **Private keys stay private** - stored root-only, never shown in the WebUI, the log, the status or the report (the same for AmneziaWG's `HeaderProtectionKey`)
-- **Action button** in the root manager - tunnel on / off without opening anything; it and the module's card say in words why the tunnel is not up (*Error: the tunnel file is missing*) and what a connecting tunnel waits for (*No network yet*, *Looking up vpn.example.com*)
+- **Action button** in the root manager - tunnel on / off without opening anything; it and the module's card say in words why the tunnel is not up (*Error: the tunnel file is missing*) and what a connecting tunnel waits for (*No network yet*, *Looking up vpn.example.com*); the card shows when a pause ends (*Paused until 14:35*)
 - **WebUI** - route at a glance, exit address on demand, tunnels, import, kill switch, pause, log, report, help
 
 ---

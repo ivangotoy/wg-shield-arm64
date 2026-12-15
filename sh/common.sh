@@ -442,7 +442,11 @@ module_desc() {  # keep the manager's description line in sync with the state
             if [ "$S_KILLSWITCH" = 1 ]; then d="$_dw · internet blocked (kill switch)"; else d="$_dw · direct connection"; fi ;;
         paused)
             case "$ST_REASON" in
-                user) d="⏸️ Paused · direct connection" ;;
+                user)
+                    # when it ends: ctl pause wrote it once (none before the
+                    # clock was set)
+                    _pe=$(cat "$STATE/pause_end" 2>/dev/null)
+                    if [ -n "$_pe" ]; then d="⏸️ Paused until $_pe · direct connection"; else d="⏸️ Paused · direct connection"; fi ;;
                 trusted_wifi) d="⏸️ Off on trusted Wi-Fi $ST_WIFI · direct connection" ;;
                 *) d="⏸️ Paused · another VPN is active" ;;
             esac ;;

@@ -1495,7 +1495,7 @@ pause_left() {  # seconds left, 0 = not paused
     u=$(cat "$STATE/pause_until" 2>/dev/null)
     [ -n "$u" ] || { echo 0; return; }
     l=$(( u - $(mono_now) ))
-    if [ "$l" -gt 0 ]; then echo "$l"; else rm -f "$STATE/pause_until"; echo 0; fi
+    if [ "$l" -gt 0 ]; then echo "$l"; else rm -f "$STATE/pause_until" "$STATE/pause_end"; echo 0; fi
 }
 
 # ---- one watchdog tick (caller holds the lock) ---------------------------------
