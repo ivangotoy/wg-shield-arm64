@@ -4430,6 +4430,18 @@ if want trust_wifi; then
     sed -i '2s/.*/99999999/' "$STATE/wifi_no"; wifi_st wlan0 '"Home Net"'
     $TSH "$MOD/post-fs-data.sh" >/dev/null 2>&1; ctl status >/dev/null
     check "a miss cached before a reboot: dropped at boot, trusted at once" "paused trusted_wifi" "$(st state) $(st reason)"
+    # a miss is asked again after NETS_RECHECK (10 s), and at once on another
+    # network of the same interface (a new netId)
+    wifi_st wlan0 '"Other Net"'; rm -f "$STATE/wifi_no"; ctl status >/dev/null; wifi_st wlan0 '"Home Net"'; ctl status >/dev/null
+    b=$(st state)
+    sed -i "2s/.*/$(( $(cut -d. -f1 /proc/uptime) - 11 ))/" "$STATE/wifi_no"; ctl status >/dev/null
+    check "a miss 11 s old: asked again, trusted" "up paused trusted_wifi" "$b $(st state) $(st reason)"
+    wifi_st wlan0 '"Other Net"'; rm -f "$STATE/wifi_no"; ctl status >/dev/null; wifi_st wlan0 '"Home Net"'
+    ip rule del pref 16000 fwmark 0x10064/0x1ffff iif lo lookup 1028; ip rule add pref 16000 fwmark 0x10065/0x1ffff iif lo lookup 1028
+    ctl status >/dev/null
+    check "a miss on another netId of wlan0: asked at once, trusted" "paused trusted_wifi" "$(st state) $(st reason)"
+    ip rule del pref 16000 fwmark 0x10065/0x1ffff iif lo lookup 1028; ip rule add pref 16000 fwmark 0x10064/0x1ffff iif lo lookup 1028
+    ctl status >/dev/null
     # names whose hex is digits only (Guest WiFi 1 / 2): compared as text, not as numbers
     ctl trust del 'Home Net' >/dev/null
     wifi_st wlan0 '"Guest WiFi 2"'; ctl trust add 'Guest WiFi 1' >/dev/null
