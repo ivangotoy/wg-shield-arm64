@@ -45,6 +45,10 @@ Fixes after 2.10 - by [ivangotoy](https://github.com/ivangotoy) (PR #6).
 
 * **The manager's module card and Action button say in words why the tunnel is not up** - they showed the status token (*Error: endpoint_needs_ipv6*, *State: down no_network*, *State: paused android_vpn*). They now say it in words, an error in the WebUI's words: *Error: the tunnel file is missing · direct connection* on the card; *Error: …*, *Tunnel down: no network* or *Paused: another VPN is active* after the Action button. An invalid tunnel file keeps what is wrong with it
 
+### Fork fixes after 2.10.1-ci29
+
+* **Help: the AmneziaWG error is quoted as the WebUI and the manager show it** - *AmneziaWG tunnel shows an error* quoted *this kernel has no AmneziaWG*, a text the WebUI banner and the module card never show (they say *no AmneziaWG in this kernel*). Help now names that text first and the Action button's message second
+
 ---
 
 ## 2.10
