@@ -4273,6 +4273,10 @@ if want action_toggle; then
     ip rule del pref 31000; ip rule del pref 16000
     out=$($TSH "$MOD/action.sh" 2>&1)
     check "Action, down: the reason in words" "down no_network 1" "$(st state) $(st reason) $(echo "$out" | grep -cxF 'Tunnel down: no network')"
+    check "card, down: the reason in words" 1 "$(sed -n 's/^description=.*Status: //p' "$MOD/module.prop" | grep -cxF '🔴 Tunnel down: no network · internet blocked (kill switch)')"
+    ctl set killswitch 0 >/dev/null; ctl status >/dev/null
+    check "card, down with the kill switch off: the reason in words" "down 1" "$(st state) $(sed -n 's/^description=.*Status: //p' "$MOD/module.prop" | grep -cxF '🔴 Tunnel down: no network · direct connection')"
+    ctl set killswitch 1 >/dev/null
     ip rule add pref 16000 fwmark 0x10064/0x1ffff iif lo lookup 1028
     ip rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1028
     ctl down >/dev/null

@@ -52,6 +52,7 @@ Fixes after 2.10 - by [ivangotoy](https://github.com/ivangotoy) (PR #6).
 ### Fork fixes after 2.10.1-ci30
 
 * **The manager's module card and Action button say what a connecting tunnel waits for** - both said only *Connecting* while the phone had no network yet or the server's host name was being looked up, so either looked like a slow handshake. The card now shows *No network yet · NAME starts when one is up* or *Looking up vpn.example.com · NAME*, the Action button *Connecting: no network yet - NAME starts when one is up* or *Connecting: looking up vpn.example.com for NAME - …*, as the WebUI's banner says it
+* **The manager's module card says why the tunnel is down** - it showed *Tunnel down · internet blocked (kill switch)* without the reason the Action button and the WebUI's route picture name. It now reads *Tunnel down: no network · …*, *Tunnel down: no answer · …* or *Tunnel down: no handshake · …*
 
 ---
 

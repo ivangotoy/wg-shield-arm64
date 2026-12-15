@@ -428,7 +428,9 @@ module_desc() {  # keep the manager's description line in sync with the state
                 resolving) d="🟡 Looking up ${ST_EPHOST%:*} · $_dn" ;;
                 *) d="🟡 Connecting · $_dn" ;;
             esac ;;
-        down) if [ "$S_KILLSWITCH" = 1 ]; then d="🔴 Tunnel down · internet blocked (kill switch)"; else d="🔴 Tunnel down · direct connection"; fi ;;
+        down)
+            _dw="🔴 Tunnel down"; [ -z "$ST_REASON" ] || _dw="$_dw: $(reason_words "$ST_REASON")"
+            if [ "$S_KILLSWITCH" = 1 ]; then d="$_dw · internet blocked (kill switch)"; else d="$_dw · direct connection"; fi ;;
         paused) if [ "$ST_REASON" = user ]; then d="⏸️ Paused · direct connection"; else d="⏸️ Paused · another VPN is active"; fi ;;
         error) if [ "$ST_BLOCK" = 1 ]; then d="⚠️ Error: $(reason_words "$ST_REASON") · internet blocked (kill switch)"; else d="⚠️ Error: $(reason_words "$ST_REASON") · direct connection"; fi ;;
         *) d="⚪ Off · direct connection" ;;
