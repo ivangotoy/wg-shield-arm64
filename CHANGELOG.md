@@ -64,6 +64,10 @@ Fixes after 2.10 - by [ivangotoy](https://github.com/ivangotoy) (PR #6).
 * **Speed test: tunnel names that look like numbers are kept apart** - the auto-switch order gave tunnel *100* the result of tunnel *1e2* and tunnel *1* that of *01*, and importing tunnel *1* on another server dropped *01* from its result
 * README and Help: the files tables list `trusted_wifi`
 
+### Fork fixes after 2.10.1-ci32
+
+* **The manager's module card says when a pause ends** - *Paused until 14:35 · direct connection*, and *Paused until tomorrow 14:35* when it ends after midnight. The time is worked out once when the pause starts, so the card is not rewritten at every check; before the phone's clock is set it shows no time, as before
+
 ---
 
 ## 2.10
