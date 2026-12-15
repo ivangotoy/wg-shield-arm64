@@ -237,7 +237,9 @@ load_conf "$REL/module-ci.conf"
 # build results are data owned by the build user: regular files only, checked before use
 regular() { [ -f "$1" ] && [ ! -L "$1" ] || die "$1 is not a regular file"; }
 out_dir; regular "$OUT/desc"; regular "$OUT/module.zip"
-DESC="$(head -c 200 "$OUT/desc" | head -n1 | tr -cd '[:print:]')"
+# sed reads to the end: a reader that exits after the first line (head -n1) can kill the writer with
+# SIGPIPE, and pipefail would stop the release on it
+DESC="$(head -c 200 "$OUT/desc" | sed -n 1p | tr -cd '[:print:]')"
 # the build made the dispatched commit itself (no merge): nothing the build user wrote
 # names what is released
 SRC_SHA="$BASE_SHA"
