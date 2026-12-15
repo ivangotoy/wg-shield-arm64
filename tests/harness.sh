@@ -4323,16 +4323,18 @@ if want trust_wifi; then
     }
     ours() { { ip rule; ip -6 rule; } | grep -cE '^(499[0-9]|50[0-9][0-9]):'; }
     wcalls() { cat "$RUN/cmd.log" 2>/dev/null | grep -c '^wifi status$'; }
+    chains() { cat "$WGS_IPT_DIR/nat" "$WGS_IPT_DIR/filter" "$WGS_IPT_DIR/v6/nat" "$WGS_IPT_DIR/v6/filter" 2>/dev/null | grep -c 'wgs_'; }
     desc() { sed -n 's/^description=.*Status: //p' "$MOD/module.prop"; }
     conf "$WGS_DL/wg-TW-1.conf" 203.0.113.231:51820; ctl import wg-TW-1.conf >/dev/null
     date +%s > "$STATE/fake_hs"; ctl up wg-TW-1 >/dev/null
     wifi_st wlan0 '"Home Net"'
     ctl status >/dev/null; ctl poll >/dev/null
-    check "no trusted name: up, Android not asked for the Wi-Fi name, no status key" "up 0 0" "$(st state) $(wcalls) $(grep -c '^trusted_wifi=' "$STATE/status")"
+    check "no trusted name: up, Android not asked for the Wi-Fi name, no status key, our chains there" "up 0 0 yes" "$(st state) $(wcalls) $(grep -c '^trusted_wifi=' "$STATE/status") $([ "$(chains)" -gt 0 ] && echo yes || echo no)"
     # on the trusted Wi-Fi: off, every rule, route and link of ours gone
     out=$(ctl trust add 'Home Net')
     check "trust add: on that Wi-Fi the tunnel is off, the reason and the name in the status" "1 paused trusted_wifi Home Net" "$(echo "$out" | kv ok) $(st state) $(st reason) $(st trusted_wifi)"
     check "trusted: direct, no rule 4990-5099, tables 51820/51821 empty, no wgs0" "wlan0 0  no" "$(route_of) $(ours) $(ip route show table 51820 2>/dev/null; ip -6 route show table 51820 2>/dev/null; ip route show table 51821 2>/dev/null) $(ip link show wgs0 >/dev/null 2>&1 && echo yes || echo no)"
+    check "trusted: no wgs_ chain or jump left (nat, filter, IPv6)" 0 "$(chains)"
     check "trusted: the card names the Wi-Fi" "⏸️ Off on trusted Wi-Fi Home Net · direct connection" "$(desc)"
     check "trusted list: stored 0600, one line, the name as hex and as typed" "600 1 486f6d65204e6574 Home Net" "$(stat -c %a "$WGS_DATA/trusted_wifi") $(grep -c . "$WGS_DATA/trusted_wifi") $(cat "$WGS_DATA/trusted_wifi")"
     check "trust list and poll" "1 trusted=Home Net tw=486f6d65204e6574" "$(ctl trust list | kv count) $(ctl trust list | grep '^trusted=') $(ctl poll | grep '^tw=')"
@@ -4355,7 +4357,7 @@ if want trust_wifi; then
     # another Wi-Fi name on the same network (the same netd rules): back up at the next tick, kill switch back
     wifi_st wlan0 '"Other Net"'; date +%s > "$STATE/fake_hs"; ctl status >/dev/null
     check "another Wi-Fi: up at the next tick, through the tunnel" "up wgs0" "$(st state) $(route_of)"
-    check "another Wi-Fi: rules back (capture 5020-5022), no status key" "yes 0" "$([ "$(ip rule | grep -cE '^502[0-2]:')" -gt 0 ] && echo yes || echo no) $(grep -c '^trusted_wifi=' "$STATE/status")"
+    check "another Wi-Fi: rules back (capture 5020-5022), chains back, no status key" "yes yes 0" "$([ "$(ip rule | grep -cE '^502[0-2]:')" -gt 0 ] && echo yes || echo no) $([ "$(chains)" -gt 0 ] && echo yes || echo no) $(grep -c '^trusted_wifi=' "$STATE/status")"
     echo $(( $(date +%s) - 1000 )) > "$STATE/fake_hs"; ctl status >/dev/null; ctl status >/dev/null
     check "another Wi-Fi, tunnel without a handshake: the kill switch holds (into the tunnel, not direct)" "not-up wgs0" "$(case "$(st state)" in down|handshaking) echo not-up ;; *) st state ;; esac) $(route_of)"
     date +%s > "$STATE/fake_hs"
