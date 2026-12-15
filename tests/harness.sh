@@ -4444,15 +4444,16 @@ if want trust_wifi; then
     # the report leaves the names out
     wifi_st wlan0 '"Home Net"'; ctl trust add 'Home Net' >/dev/null
     check "report and log: the count, no name (the status says it is hidden)" "paused 1 0 1" "$(st state) $(ctl diag | grep -c '^== trusted Wi-Fi: 1 name(s), not shown$') $(ctl diag | grep -c 'Home Net') $(ctl diag | grep -cxF 'trusted_wifi=(name hidden)')"
-    # the watchdog: leaving the trusted Wi-Fi (netd's rules change) brings the tunnel back without a command
-    WGS_FAST=1000 $TSH "$MOD/service.sh" </dev/null >/dev/null 2>&1 &
+    # the watchdog: leaving the trusted Wi-Fi (netd's rules change) brings the tunnel back without a command;
+    # its ticks 60 s apart (no fast ticks), so only ip monitor's wake can do it within 5 s
+    WGS_FAST=0 WGS_TICK=60 $TSH "$MOD/service.sh" </dev/null >/dev/null 2>&1 &
     _w=0; while [ ! -s "$STATE/monitor.pid" ] && [ "$_w" -lt 50 ]; do sleep 0.1; _w=$((_w + 1)); done
     wd=$(cat "$STATE/watchdog.pid" 2>/dev/null)
     check "watchdog on the trusted Wi-Fi: off" "paused trusted_wifi" "$(st state) $(st reason)"
     wifi_st wlan0 -
     ip rule del pref 31000; ip rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1028
     _w=0; while [ "$(st state)" != up ] && [ "$_w" -lt 50 ]; do sleep 0.1; _w=$((_w + 1)); done
-    check "watchdog: the Wi-Fi left, netd's rule changed - up within 5 s through the tunnel" "up wgs0" "$(st state) $(route_of)"
+    check "watchdog: the Wi-Fi left, netd's rule changed - up within 5 s through the tunnel (woken by ip monitor)" "up wgs0" "$(st state) $(route_of)"
     [ -n "$wd" ] && kill "$wd" 2>/dev/null
     _w=0; while kill -0 "$wd" 2>/dev/null && [ "$_w" -lt 50 ]; do sleep 0.1; _w=$((_w + 1)); done
     m=$(cat "$STATE/monitor.pid" 2>/dev/null); [ -n "$m" ] && kill "$m" 2>/dev/null
