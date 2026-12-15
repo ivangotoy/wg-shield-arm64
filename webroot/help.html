@@ -192,7 +192,7 @@
     <tr><td><span class="pill warn">checking</span></td><td>After a restart or a switch the tunnel has a handshake again; WG Shield waits for an answer through it before it counts as fixed (a few seconds).</td></tr>
     <tr><td><span class="pill warn">recovering</span></td><td>The tunnel stopped answering and WG Shield is fixing it: a restart, or another tunnel - the same country first (see 7). The banner says which step.</td></tr>
     <tr><td><span class="pill bad">down</span></td><td>Nothing answers through the tunnel (or no handshake for more than 180 s) and self-healing could not fix it. Kill switch on: no internet. Off: direct connection until it answers again.</td></tr>
-    <tr><td><span class="pill warn">paused</span></td><td>You paused it, or another VPN app is connected. Direct connection.</td></tr>
+    <tr><td><span class="pill warn">paused</span></td><td>You paused it, another VPN app is connected, or the phone is on a trusted Wi-Fi. Direct connection.</td></tr>
     <tr><td><span class="pill bad">error</span></td><td>The tunnel cannot be built (file gone or no longer valid, a kernel without WireGuard, an AmneziaWG tunnel on a kernel without AmneziaWG, the <code>wg</code> / <code>awg</code> tool refused it or is missing, an IPv6 server address with no IPv6 on the network or IPv6 off on the phone). Direct connection - the banner says why. With <strong>Kill switch on error</strong> on (see 7): no internet.</td></tr>
     <tr><td><span class="pill skip">off</span></td><td>No tunnel switched on. Your normal connection, nothing installed.</td></tr>
   </table></div>
@@ -248,7 +248,7 @@
 <div class="box">
   <h3>Kill switch</h3>
   <p><strong>On</strong> (default): while a tunnel is switched on but not working, the phone has no internet at all. <strong>Off</strong>: the phone uses your connection directly while the tunnel is down, and goes back into the tunnel by itself when it answers again.</p>
-  <p>The kill switch never blocks when <em>you</em> turn the tunnel off, pause it, or when it cannot be built at all (error) - unless you ask for the last one:</p>
+  <p>The kill switch never blocks when <em>you</em> turn the tunnel off, pause it, on a trusted Wi-Fi, or when it cannot be built at all (error) - unless you ask for the last one:</p>
   <h3>Kill switch on error</h3>
   <p><strong>Off</strong> (default): a tunnel that cannot be built - its file is missing or no longer valid, the kernel or the <code>wg</code> / <code>awg</code> tool refuses it, the tool is missing, the kernel has no WireGuard, or no AmneziaWG for an AmneziaWG tunnel, its server address is IPv6 and the network has no IPv6 or IPv6 is off on the phone (see 9) - leaves the phone on your connection directly, and the banner says why. <strong>On</strong> (and the kill switch on): the phone has no internet then either, exactly like with a tunnel that is down: your Wi-Fi LAN and hotspot devices are still reached, Android's network check and a login page still work, Play services still reaches Google Pay's server while <em>Google Pay around the tunnel</em> (below) is on, Private DNS at a private address still answers on Wi-Fi (rule 5016), everything else is blocked (IPv6 too). It ends when the tunnel can be built again, when you switch another tunnel on, or turn the tunnel off; turning the kill switch or this setting off unblocks at once. Turning the tunnel off, a pause and a VPN app never block.</p>
   <h3>LAN DNS through the tunnel</h3>
@@ -296,6 +296,9 @@
   <p>15 minutes, 1 hour or 4 hours on your normal connection, then the tunnel comes back. <strong>Resume now</strong> ends it early. A reboot ends a pause.</p>
   <h3>Another VPN app</h3>
   <p>While any VPN app is connected (WireGuard, Proton VPN, v2rayNG…) WG Shield steps aside and shows <span class="pill warn">paused</span>. It comes back when that VPN disconnects. That way the app stays a fallback, and two tunnels never fight over one key.</p>
+  <h3>Trusted Wi-Fi</h3>
+  <p>Off until you name a Wi-Fi (<code>ctl.sh trust add 'Home Wi-Fi'</code>). While the phone's default network is a Wi-Fi with that exact name (case and spaces count), the tunnel is off: the banner and the module's card say <em>Off on trusted Wi-Fi Home Wi-Fi · direct connection</em>, the connection is direct, the kill switch does not block and none of WG Shield's routing is left. Switching a tunnel on there saves it as on, but it stays off on that Wi-Fi. On any other network - another Wi-Fi, mobile data, or mobile data while the trusted Wi-Fi is still connected - it comes back by itself: leaving the Wi-Fi changes Android's network rules, which wakes the watchdog at once; until the tunnel is up again the phone is direct. Your pause and <em>off</em> come first.</p>
+  <p>The name is read from Android (<code>cmd wifi status</code>, Android 12 and newer). When Android does not tell it (no name yet, a name that is no UTF-8 text, Android 11) the Wi-Fi counts as not trusted and the tunnel stays on. Any access point can use the same name: a trusted name trusts every Wi-Fi of that name. The names are kept where only root can read them; the report shows their number, not the names.</p>
 </div>
 
 <div class="sec-title" id="set">8 · with the other modules of the set</div>
@@ -372,7 +375,7 @@
   <h3>Something looks stuck</h3>
   <p>The Dashboard does not change, the watchdog's <em>Running</em> shows <em>NO</em>, or the tunnel does not come back after the network returned: Settings → Maintenance → <strong>Restart WG Shield</strong> (tap twice). It stops the watchdog, builds the tunnel again with a new connection to the server and starts the watchdog again, in a few seconds and without a reboot. Your tunnel, settings, a pause or "off" stay as they are; the kill switch keeps blocking while it restarts. If it does not help, send the <strong>Report</strong>.</p>
   <h3>Paused and I did not pause it</h3>
-  <p>A VPN app is connected - the banner names it. Disconnect it.</p>
+  <p>A VPN app is connected - the banner names it. Disconnect it. Or the phone is on a trusted Wi-Fi - the banner names that Wi-Fi; remove the name (<code>ctl.sh trust del 'NAME'</code>) to use the tunnel there.</p>
   <h3>Import skipped a tunnel</h3>
   <p>The message after the import names the first skipped file and the reason, the Log every one: a key that is not a real key (for example one replaced by <code>*****</code>), several peers, not a full tunnel, a bad endpoint.</p>
   <h3>"Rules changed by someone else - repaired"</h3>

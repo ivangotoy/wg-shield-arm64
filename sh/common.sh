@@ -13,6 +13,8 @@ MODDIR="${WGS_MODDIR:-/data/adb/modules/wg-shield}"
 #     settings.conf   active / last tunnel, kill switch, the other settings
 #     tunnels/        imported tunnels with their keys (root only)
 #     favorites       favorite tunnel names (2.4+)
+#     trusted_wifi    Wi-Fi names the tunnel stays off on (ctl.sh trust), a
+#                     line per name: "<hex of its bytes> <name, newlines as spaces>"
 #     logs/           wg-shield.log (+ .1)
 #     state/          runtime, cleared at boot; state/status = contract for
 #                     the sibling modules
@@ -21,6 +23,10 @@ STATE="${WGS_STATE:-$DATA/state}"
 CONF="${WGS_CONFFILE:-$DATA/settings.conf}"
 TUNDIR="$DATA/tunnels"
 FAVS="$DATA/favorites"   # favorite tunnels, one name per line (WebUI star)
+# shellcheck disable=SC2034 # used by sh/net.sh (trust_check) and ctl.sh (trust)
+TRUSTED="$DATA/trusted_wifi"   # trusted Wi-Fi names
+# _hex - stdin as one line of lowercase hex (a Wi-Fi name compared byte for byte)
+_hex() { od -An -v -tx1 | tr -d ' \n'; }
 # 2.6: one backup of the tunnels in shared storage (kept when the module is
 # removed - that is the point): <root>/wg-shield-backup.zip, the same kind of
 # zip the WireGuard app exports (+ favorites.txt, backup-info.txt inside).
@@ -346,6 +352,8 @@ status_write() {
             "dns_lan=$ST_DNS_LAN" \
             "ks_error=$S_KS_ERROR" \
             "gpay=$S_GPAY"
+        # only on a trusted Wi-Fi: the name as listed
+        [ -z "$ST_WIFI" ] || printf '%s\n' "trusted_wifi=$ST_WIFI"
     } > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$STATE/status"
     # a write that failed: its temp file goes (no process when it did not)
     [ ! -e "$tmp" ] || rm -f "$tmp"
@@ -411,6 +419,7 @@ reason_words() {
         no_answer) printf '%s\n' 'no answer' ;;
         no_network) printf '%s\n' 'no network' ;;
         android_vpn) printf '%s\n' 'another VPN is active' ;;
+        trusted_wifi) printf '%s\n' 'on a trusted Wi-Fi' ;;
         *) printf '%s\n' "$1" ;;
     esac
 }
@@ -431,7 +440,12 @@ module_desc() {  # keep the manager's description line in sync with the state
         down)
             _dw="🔴 Tunnel down"; [ -z "$ST_REASON" ] || _dw="$_dw: $(reason_words "$ST_REASON")"
             if [ "$S_KILLSWITCH" = 1 ]; then d="$_dw · internet blocked (kill switch)"; else d="$_dw · direct connection"; fi ;;
-        paused) if [ "$ST_REASON" = user ]; then d="⏸️ Paused · direct connection"; else d="⏸️ Paused · another VPN is active"; fi ;;
+        paused)
+            case "$ST_REASON" in
+                user) d="⏸️ Paused · direct connection" ;;
+                trusted_wifi) d="⏸️ Off on trusted Wi-Fi $ST_WIFI · direct connection" ;;
+                *) d="⏸️ Paused · another VPN is active" ;;
+            esac ;;
         error) if [ "$ST_BLOCK" = 1 ]; then d="⚠️ Error: $(reason_words "$ST_REASON") · internet blocked (kill switch)"; else d="⚠️ Error: $(reason_words "$ST_REASON") · direct connection"; fi ;;
         *) d="⚪ Off · direct connection" ;;
     esac

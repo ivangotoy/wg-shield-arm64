@@ -26,6 +26,11 @@ case "$st" in
     off) echo "Off - direct connection" ;;
     error) printf '%s\n' "Error: $(reason_words "$(val reason)")" ;;
     down) printf '%s\n' "Tunnel down: $(reason_words "$(val reason)")" ;;
-    paused) printf '%s\n' "Paused: $(reason_words "$(val reason)")" ;;
+    paused)
+        if [ "$(val reason)" = trusted_wifi ]; then
+            printf '%s\n' "Off on trusted Wi-Fi $(val trusted_wifi) - direct connection; the tunnel starts on other networks"
+        else
+            printf '%s\n' "Paused: $(reason_words "$(val reason)")"
+        fi ;;
     *) printf '%s\n' "State: $st $(val reason)" ;;
 esac

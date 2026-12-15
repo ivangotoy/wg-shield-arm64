@@ -50,6 +50,7 @@ Android sees no VPN - no key icon, no `VpnService`, nothing an app can detect or
 - **LAN DNS through the tunnel** (opt-in) - while the tunnel is up, lookups sent to a resolver on your Wi-Fi (the router) go to the tunnel's DNS too, so the router does not see them
 - **Google Pay works with the tunnel on** (Settings, on by default; `ctl.sh set gpay 0`) - Google's payment server refuses payments that come from a VPN server, so Google Play services' connections to that server's addresses (`payments-pa.googleapis.com`) go out on your Wi-Fi or mobile data directly (rule 5015) - by address, so a connection of Play services to another Google service on one of those addresses (Google may serve several from them) goes the same way. Other apps, and the rest of what Play services sends, stay in the tunnel. The rule stays while the kill switch blocks, for the addresses seen in the last 24 hours. The addresses are looked up by themselves through Android's own resolver, with a ping through the tunnel per lookup (IPv4, and IPv6 when the network or the tunnel has it): when the tunnel comes up, when the network changes and once a minute (with the Battery profile only while the screen is on; also with *Check every: Off*). When the tunnel carries IPv6 and the network has none, Play services' IPv6 to those addresses is refused instead, so it takes IPv4
 - **Steps aside for VPN apps** - connect WireGuard, Proton VPN or v2rayNG and WG Shield pauses itself, until that VPN disconnects
+- **Trusted Wi-Fi** (opt-in; `ctl.sh trust add <Wi-Fi name>`) - on a Wi-Fi you name (home, work) the tunnel turns itself off: direct connection, no kill switch, nothing of the module's routing left. On any other network it comes back by itself. The name must match exactly (case, spaces); Android 12 and newer (the name is read from `cmd wifi status`). Any access point can use the same name, so a name is no proof of the network: trust only names you would also trust under a stranger's access point
 - **Local stays local** - your Wi-Fi LAN (router, printer, SSH from a laptop) and hotspot devices are reached directly
 - **Private keys stay private** - stored root-only, never shown in the WebUI, the log, the status or the report (the same for AmneziaWG's `HeaderProtectionKey`)
 - **Action button** in the root manager - tunnel on / off without opening anything; it and the module's card say in words why the tunnel is not up (*Error: the tunnel file is missing*) and what a connecting tunnel waits for (*No network yet*, *Looking up vpn.example.com*)
@@ -141,7 +142,7 @@ Tunnels and settings are kept on update.
 | **Recovering** | The tunnel stopped answering - a restart or another tunnel is being tried; the banner says which step |
 | **Checking** | After a restart or a switch: handshake done, waiting for an answer through the tunnel (a few seconds) |
 | **Down** | Nothing answers through the tunnel (or no handshake for 180 s) and self-healing could not fix it - kill switch on: no internet; off: direct until it answers again |
-| **Paused** | You paused it, or a VPN app is connected - direct connection |
+| **Paused** | You paused it, a VPN app is connected, or the phone is on a trusted Wi-Fi - direct connection |
 | **Error** | The tunnel cannot be built (file gone or no longer valid, a kernel without WireGuard, an AmneziaWG tunnel on a kernel without AmneziaWG, the `wg` / `awg` tool missing or refusing it, an IPv6 server address with no IPv6 on the network or IPv6 off on the phone) - direct connection, the banner says why. With **Kill switch on error** on (Settings, `ctl.sh set ks_error 1`; off by default) and the kill switch on: no internet, like **Down** - until the tunnel can be built, another one is switched on, or the tunnel is turned off |
 | **Off** | No tunnel switched on - your normal connection |
 
@@ -222,6 +223,7 @@ dns=tunnel|dnscrypt|network  dns_server=<the tunnel's DNS in use, IPv4 [IPv6]>
 landns=0|1          dns_lan=<interfaces whose DNS goes to the tunnel's DNS too, empty when none>
 ks_error=0|1        (1 and killswitch=1: state=error blocks traffic like state=down)
 gpay=0|1            (1: Play services reaches Google's payment server around the tunnel)
+trusted_wifi=<name> (only in state=paused reason=trusted_wifi: the trusted Wi-Fi the phone is on)
 ```
 
 ---
@@ -239,6 +241,9 @@ su -c '/system/bin/sh /data/adb/modules/wg-shield/ctl.sh switch <name>'
 su -c '/system/bin/sh /data/adb/modules/wg-shield/ctl.sh down'   # normal connection
 su -c '/system/bin/sh /data/adb/modules/wg-shield/ctl.sh pause <minutes>'
 su -c '/system/bin/sh /data/adb/modules/wg-shield/ctl.sh resume'
+su -c "/system/bin/sh /data/adb/modules/wg-shield/ctl.sh trust add 'Home Wi-Fi'"   # the tunnel stays off on this Wi-Fi (exact name)
+su -c "/system/bin/sh /data/adb/modules/wg-shield/ctl.sh trust del 'Home Wi-Fi'"
+su -c '/system/bin/sh /data/adb/modules/wg-shield/ctl.sh trust list'
 su -c '/system/bin/sh /data/adb/modules/wg-shield/ctl.sh set killswitch 0|1'
 su -c '/system/bin/sh /data/adb/modules/wg-shield/ctl.sh set ks_error 0|1'   # kill switch also when the tunnel cannot be built (error)
 su -c '/system/bin/sh /data/adb/modules/wg-shield/ctl.sh set profile battery|always'

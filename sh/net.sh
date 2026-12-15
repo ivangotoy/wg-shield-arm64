@@ -165,6 +165,78 @@ nets_classify() {
     unset _key _c _old _run _at _caps _body _l _cl _cp _oifs
 }
 
+# ---- trusted Wi-Fi (ctl.sh trust) ---------------------------------------------
+# The tunnel stays off (state paused, reason trusted_wifi: no kill switch,
+# nothing of ours left) while the default network is a Wi-Fi whose name is in
+# $TRUSTED. The name comes from `cmd wifi status` (AOSP WifiShellCommand,
+# Android 12+). Run as root it prints a block per Wi-Fi client, headed
+#   ==== ClientModeManager instance: ConcreteClientModeManager{id=N iface=wlan0 role=...} ====
+# then "Wifi is connected to <WifiInfo.getSSID()>": the name in quotes (its
+# newlines kept), or hex without quotes when it is no UTF-8, or <unknown ssid>.
+# Only the block of the default network's interface counts and only a quoted
+# name: anything else (Android 11 has no such header, a name Android keeps
+# from root, the tool missing or slower than WIFI_WAIT) = not trusted, the
+# tunnel stays on. Nothing runs while the list is empty.
+WIFI_CMD="${WGS_CMD:-/system/bin/cmd}"
+WIFI_WAIT=${WGS_WIFI_WAIT:-3}    # s: the most cmd wifi status may take (it runs under the lock)
+# wifi_name IFACE - sets _wn: the name of the Wi-Fi network on IFACE, empty
+# when there is none or it is not known. Bounded like _gpay_ask: cmd runs in
+# the background into a file and is stopped at the deadline.
+wifi_name() {
+    _wn=""
+    _wo="$STATE/wifi.out.tmp.$$"
+    "$WIFI_CMD" wifi status > "$_wo" 2>/dev/null &
+    _wp=$!; _wd=$(( $(mono_cs) + WIFI_WAIT * 100 ))
+    while kill -0 "$_wp" 2>/dev/null; do
+        [ "$(mono_cs)" -lt "$_wd" ] || { kill "$_wp" 2>/dev/null; break; }
+        sleep 0.1 2>/dev/null || sleep 1
+    done
+    wait "$_wp" 2>/dev/null
+    # the text after "Wifi is connected to " up to the WifiInfo line, then x
+    # (command substitution would drop a newline at the end of the name)
+    _wn=$(awk -v ifc="$1" '
+        /^==== ClientModeManager instance: / { blk = index($0, " iface=" ifc " ") > 0; n = 0; next }
+        blk && n == 0 && /^Wifi is connected to / { n = 1; s = substr($0, 22); next }
+        blk && n == 1 { if (/^WifiInfo: /) { printf "%sx", s; exit } s = s "\n" $0 }
+    ' "$_wo" 2>/dev/null)
+    rm -f "$_wo"
+    _wn=${_wn%x}
+    case "$_wn" in
+        \"*\") _wn=${_wn#\"}; _wn=${_wn%\"} ;;
+        *) _wn="" ;;
+    esac
+    unset _wo _wp _wd
+}
+# trust_check - 0 and ST_WIFI (the name as listed) when the default network
+# is a trusted Wi-Fi. A trusted name is asked at every tick; an answer that is
+# not one again after NETS_RECHECK s, or at once when the network changed
+# ($STATE/wifi_no; ctl.sh trust drops it when the list changes)
+trust_check() {
+    ST_WIFI=""
+    [ -s "$TRUSTED" ] && [ -n "$DEF" ] || return 1
+    # Wi-Fi tables are named after their interface (wlan0)
+    _tif=$DEF
+    case "$_tif" in *[!0-9]*) : ;; *) _tif=$(awk -v n="$DEF" '$1 == n { print $2; exit }' "$RT_TABLES" 2>/dev/null) ;; esac
+    [ -n "$_tif" ] || { unset _tif; return 1; }
+    _tk="$NID $_tif"
+    _tc="$STATE/wifi_no"
+    if [ "$(sed -n 1p "$_tc" 2>/dev/null)" = "$_tk" ]; then
+        _ta=$(sed -n 2p "$_tc" 2>/dev/null); case "$_ta" in ""|*[!0-9]*) _ta=0 ;; esac
+        [ $(( $(mono_now) - _ta )) -ge "$NETS_RECHECK" ] || { unset _tif _tk _tc _ta; return 1; }
+    fi
+    wifi_name "$_tif"
+    if [ -n "$_wn" ]; then
+        _th=$(printf '%s' "$_wn" | _hex)
+        ST_WIFI=$(awk -v h="$_th" '$1 == h { sub(/^[^ ]* /, ""); print; exit }' "$TRUSTED" 2>/dev/null)
+    fi
+    _wn=""
+    if [ -n "$ST_WIFI" ]; then rm -f "$_tc"; unset _tif _tk _tc _ta _th; return 0; fi
+    { echo "$_tk"; mono_now; } > "$_tc.tmp.$$" && mv -f "$_tc.tmp.$$" "$_tc"
+    [ ! -e "$_tc.tmp.$$" ] || rm -f "$_tc.tmp.$$"
+    unset _tif _tk _tc _ta _th
+    return 1
+}
+
 rules_del() {
     for p in $PREFS; do
         while "$IP" rule del pref "$p" 2>/dev/null; do :; done
@@ -1435,6 +1507,7 @@ wgs_tick() {
     ST_REASON=""; ST_RX=""; ST_TX=""; ST_EPHOST=""; ST_IPV6=""; V6ON=0; ST_PAUSELEFT=$(pause_left)
     ST_TYPE=""; T_TYPE=""; T_DNS=""; T_DNS6=""; T_DNSALL=""; ST_DNS=""; ST_DNS_SERVER=""; ST_DNS_LAN=""; ST_BLOCK=0; ST_NETS=""; EXTRA=""; EXTRA_NAMES=""; ST_RECOVER=""; ST_RECOVER_FROM=""
     RES_FAILED=0    # 1: a host-name lookup failed in this tick (tunnel_ensure)
+    ST_WIFI=""
 
     if [ -z "$S_ACTIVE" ]; then
         ST_STATE=off
@@ -1442,6 +1515,8 @@ wgs_tick() {
         ST_STATE=paused; ST_REASON=user
     elif [ -n "$ANDVPN" ]; then
         ST_STATE=paused; ST_REASON="android_vpn"
+    elif trust_check; then
+        ST_STATE=paused; ST_REASON=trusted_wifi
     elif ! tun_exists "$S_ACTIVE"; then
         ST_STATE=error; ST_REASON=tunnel_missing
     else

@@ -657,6 +657,7 @@ const REASON = {
   awg_setconf_failed: 'the AmneziaWG settings were refused (see Log)',
   tunnel_missing: 'the tunnel file is missing',
   endpoint_needs_ipv6: 'the server address is IPv6 - this network has no IPv6, or IPv6 is off on this phone',
+  trusted_wifi: 'on a trusted Wi-Fi',   // state paused (ctl.sh trust)
 };
 // status reason= in words; invalid_tunnel carries what is wrong after ": "
 function reasonText(r) {
@@ -684,6 +685,7 @@ function renderBanner(st) {
     case 'down': setBanner(ks(st) ? 'b-error' : 'b-warn', `${tn} down - ` + (st.recover === 'failed' ? (st.autoswitch === '1' ? 'restarts and other tunnels did not help - ' : 'restarts did not help - ') : '') + (ks(st) ? 'kill switch holds: no internet' : 'direct connection (kill switch off)')); break;
     case 'paused':
       if (st.reason === 'user') setBanner('b-warn', `Paused · direct connection · back in ${fmtDur(st.pause_left)}`);
+      else if (st.reason === 'trusted_wifi') setBanner('b-warn', `Off on trusted Wi-Fi ${esc(st.trusted_wifi || '')} · direct connection - the tunnel starts on other networks`);
       else setBanner('b-warn', 'Paused · another VPN is connected (' + esc(st.android_vpn || 'app') + ') - back when it disconnects');
       break;
     case 'error': setBanner('b-error', (errBlock(st) ? 'Error - no internet (kill switch): ' : 'Error - direct connection: ') + esc(reasonText(st.reason))); break;
@@ -1030,6 +1032,7 @@ async function toggleTunnel(cb, name) {
     const r = parseKV(await ctl(cb.checked ? 'up ' + q(name) : 'down', 30000));
     if (r.ok !== '1') toast(r.error || 'Failed', 'err');
     else if (!cb.checked) toast('Tunnel off - normal connection', 'ok');
+    else if (r.reason === 'trusted_wifi') toast(name + ': off on trusted Wi-Fi ' + (r.trusted_wifi || '') + ' - it starts on other networks', 'ok');
     else toast(r.state === 'up' ? name + ' connected' : name + ': ' + (r.state === 'handshaking' ? 'connecting…' : r.state + (r.reason ? ' (' + (r.state === 'error' ? reasonText(r.reason) : r.reason.replace(/_/g, ' ')) + ')' : '')), r.state === 'up' || r.state === 'handshaking' ? 'ok' : 'err');
   } finally { sw.classList.remove('busy'); _tunBusy = false; _tunSig = ''; await poll(); }
 }

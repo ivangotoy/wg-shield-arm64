@@ -52,6 +52,7 @@ for (const f of fs.readdirSync(dir).filter(n => /\.html?$/i.test(n)).sort()) {
   const R = vm.runInContext('REASON', ctx), downPaused = ['no_handshake', 'no_answer', 'no_network', 'android_vpn'];
   check('sh reason words: every WebUI error reason, in the same words', Object.keys(R).length > 0 && Object.keys(R).every(k => words[k] === R[k]));
   check('sh reason words: no tokens besides the WebUI error reasons and the down/paused reasons', Object.keys(words).sort().join() === [...Object.keys(R), ...downPaused].sort().join());
+  check('sh reason words: trusted_wifi (off on a trusted Wi-Fi) in both lists, the same words', words.trusted_wifi === 'on a trusted Wi-Fi' && R.trusted_wifi === words.trusted_wifi);
   check('sh reason words: invalid_tunnel keeps what is wrong after the WebUI\'s words', body.includes(`"invalid_tunnel: "*) printf '%s\\n' "${vm.runInContext('reasonText', ctx)('invalid_tunnel: ')}\${1#invalid_tunnel: }"`));
 }
 if (process.argv[3]) {
@@ -246,6 +247,10 @@ process.on('exit', () => { if (!asyncDone) { console.log('  FAIL the openExt che
     const b = (els.banner || {}).innerHTML || '';
     check(`error banner, reason ${reason.split(':')[0]}: in words, the file's text escaped`, b.endsWith(want) && !b.includes('invalid_tunnel'));
   }
+  // on a trusted Wi-Fi (state paused, reason trusted_wifi): the banner names
+  // the Wi-Fi, escaped, and says the connection is direct - not "another VPN"
+  vm.runInContext('renderBanner', ctx)({ watchdog: 'running', state: 'paused', reason: 'trusted_wifi', trusted_wifi: 'Home <b>&', killswitch: '1', tunnel: 'wg-X' });
+  check('banner, trusted Wi-Fi: its name escaped, direct, back on other networks', ((els.banner || {}).innerHTML || '').endsWith('Off on trusted Wi-Fi Home &lt;b&gt;&amp; · direct connection - the tunnel starts on other networks'));
   // the route's tunnel node of a down tunnel names the status reason: it
   // handshakes but nothing answers through it (no_answer), no handshake, no network
   for (const [reason, want] of [['no_answer', 'no answer'], ['no_handshake', 'no handshake'], ['no_network', 'no network']]) {
@@ -281,6 +286,7 @@ process.on('exit', () => { if (!asyncDone) { console.log('  FAIL the openExt che
       ['ok=1\nstate=error\nreason=invalid_tunnel: Endpoint has no host\n', 'err wg-X: error (the tunnel file is invalid: Endpoint has no host)'],
       ['ok=1\nstate=down\nreason=no_handshake\n', 'err wg-X: down (no handshake)'],
       ['ok=1\nstate=up\n', 'ok wg-X connected'],
+      ['ok=1\nstate=paused\nreason=trusted_wifi\ntrusted_wifi=Home Net\n', 'ok wg-X: off on trusted Wi-Fi Home Net - it starts on other networks'],
     ]) {
       const got = await up(out);
       check(`tunnel on, ${out.split('\n').slice(1, 3).join(' ')}: toast "${want.slice(0, 40)}…"`, got.length === 1 && got[0] === want);

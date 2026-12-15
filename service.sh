@@ -101,13 +101,14 @@ capture_new() {
 }
 # stopped with TERM (ctl.sh restart) in the middle of a tick: what this
 # process has under way goes with it - the Google Pay lookup's ping (_gp,
-# sh/net.sh _gpay_ask), the temp files it writes as <name>.tmp.<pid>,
+# sh/net.sh _gpay_ask), the trusted Wi-Fi question's cmd (_wp, wifi_name), the temp files it writes as <name>.tmp.<pid>,
 # rules.batch.<pid>.*, fast.<pid>* and setconf.<pid> (a copy of the private
 # key), and the lock. Globbing back on first: the tick may be in tun_parse
-_gp=""
+_gp=""; _wp=""
 wd_stop() {
     set +f
     [ -n "$_gp" ] && kill "$_gp" 2>/dev/null
+    [ -n "$_wp" ] && kill "$_wp" 2>/dev/null
     rm -rf "$STATE"/*.tmp."$$" "$STATE"/rules.batch."$$".* "$STATE"/fast."$$" "$STATE"/fast."$$".* \
            "$STATE"/setconf."$$" "$CONF".tmp."$$" "$MODDIR"/module.prop.tmp."$$" "$LEGACY_STATE"/status.tmp."$$" 2>/dev/null
     lock_release

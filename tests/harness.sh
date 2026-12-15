@@ -70,7 +70,15 @@ echo "100 INTERNET&NOT_RESTRICTED&TRUSTED&VALIDATED" > "$RUN/networks"
 printf '#!/bin/sh\necho "package:com.android.captiveportallogin uid:10050"\n' > "$FAKES/pm"
 printf '#!/bin/sh\nexit 1\n' > "$FAKES/ping"
 printf '#!/bin/sh\nexit 0\n' > "$FAKES/su"
-printf '#!/bin/sh\nexit 0\n' > "$FAKES/cmd"
+# cmd: notes each call in $RUN/cmd.log; "cmd wifi status" prints $RUN/wifi_status
+# (written by wifi_st in AOSP WifiShellCommand's format, case trust_wifi)
+cat > "$FAKES/cmd" <<'EOF'
+#!/bin/sh
+echo "$*" >> "@RUN@/cmd.log"
+[ "$1 $2" = "wifi status" ] && [ -f "@RUN@/wifi_status" ] && cat "@RUN@/wifi_status"
+exit 0
+EOF
+sed -i "s#@RUN@#$RUN#g" "$FAKES/cmd"
 # iptables: the rules as "-A CHAIN ..." lines in $WGS_IPT_DIR/<table>
 # (exact text match for -C / -D, chains with -N; enough for the DNS chain)
 cat > "$FAKES/iptables" <<'EOF'
@@ -3819,6 +3827,7 @@ if want uninstall; then
     conf "$WGS_DL/wg-UN-1.conf" 203.0.113.70:51820
     sed -i 's#^Address = .*#Address = 10.2.0.2/32, fd00::2/128#; s#^AllowedIPs = .*#AllowedIPs = 0.0.0.0/0, ::/0#; s#^DNS = .*#DNS = 10.2.0.1, fd00::53#' "$WGS_DL/wg-UN-1.conf"
     ctl import wg-UN-1.conf >/dev/null
+    ctl trust add 'Example Wi-Fi' >/dev/null
     ctl backup >/dev/null
     date +%s > "$STATE/fake_hs"
     ctl up wg-UN-1 >/dev/null
@@ -3841,11 +3850,13 @@ if want uninstall; then
     chains() { cat "$WGS_IPT_DIR/nat" "$WGS_IPT_DIR/filter" "$WGS_IPT_DIR/v6/nat" "$WGS_IPT_DIR/v6/filter" 2>/dev/null | grep -c 'wgs_'; }
     check "before: up, IPv6 through the tunnel, LAN DNS, the IPv6 DNS refusal" "up tunnel wlan0 yes" "$(st state) $(st ipv6) $(st dns_lan) $(grep -q -- '-N wgs_dnsb' "$WGS_IPT_DIR/v6/filter" 2>/dev/null && echo yes || echo no)"
     check "before: rules and chains of the module exist" "yes yes" "$([ "$(ours)" -gt 10 ] && echo yes || echo no) $([ "$(chains)" -gt 10 ] && echo yes || echo no)"
+    tw_before=$([ -s "$WGS_DATA/trusted_wifi" ] && echo yes || echo no)
     $TSH "$MOD/uninstall.sh"
     check "no rule 4990-5099 left (IPv4, IPv6)" 0 "$(ours)"
     check "tables 51820 and 51821 empty (IPv4, IPv6)" "" "$(ip route show table 51820 2>/dev/null; ip -6 route show table 51820 2>/dev/null; ip route show table 51821 2>/dev/null; ip -6 route show table 51821 2>/dev/null)"
     check "no wgs0, no wgt0" "no no" "$(ip link show wgs0 >/dev/null 2>&1 && echo yes || echo no) $(ip link show wgt0 >/dev/null 2>&1 && echo yes || echo no)"
     check "no wgs_ chain or jump (nat, filter, IPv6 nat, IPv6 filter)" 0 "$(chains)"
+    check "the trusted Wi-Fi list was there, it is gone" "yes no" "$tw_before $([ -e "$WGS_DATA/trusted_wifi" ] && echo yes || echo no)"
     check "the module's folder, the old status copy and the old settings file gone" "no no no" "$([ -e "$WGS_DATA" ] && echo yes || echo no) $([ -e "$WGS_ADB/wg-shield-state" ] && echo yes || echo no) $([ -e "$WGS_ADB/wg-shield.conf" ] && echo yes || echo no)"
     check "the backup in shared storage stays" yes "$([ -s "$WGS_BACKUP_ROOT/wg-shield-backup.zip" ] && echo yes || echo no)"
     rm -rf "$WGS_BACKUP_ROOT" "$WGS_DL/wg-UN-1.conf"
@@ -4288,6 +4299,155 @@ if want action_toggle; then
         ip rule del pref 13000
         ctl down >/dev/null
     fi
+fi
+
+if want trust_wifi; then
+    echo "trust_wifi: on a Wi-Fi named in ctl trust the tunnel is off (no kill switch, nothing of ours left); anywhere else it stays on"
+    reset_state; rm -f "$RUN/cmd.log" "$RUN/wifi_status"
+    # cmd wifi status as root on Android 12+ (AOSP WifiShellCommand printStatus /
+    # printWifiInfo): a block per Wi-Fi client, headed with
+    # ConcreteClientModeManager.toString(), then WifiInfo.getSSID() - the name
+    # in quotes, hex without quotes, or <unknown ssid>. wifi_st IFACE SSID ("-": not connected)
+    wifi_st() {
+        {
+            echo "Wifi is enabled"; echo "Wifi scanning is always available"
+            echo "==== ClientModeManager instance: ConcreteClientModeManager{id=7 iface=$1 role=ROLE_CLIENT_PRIMARY} ===="
+            if [ "$2" = - ]; then echo "Wifi is not connected"
+            else
+                printf 'Wifi is connected to %s\n' "$2"
+                printf 'WifiInfo: SSID: %s, BSSID: 02:00:00:00:00:00, MAC: 02:00:00:00:00:00, IP: /192.168.1.50, Security type: 2, Supplicant state: COMPLETED, Wi-Fi standard: 11ax, RSSI: -50, Link speed: 866Mbps, Frequency: 5180MHz\n' "$2"
+                echo "successfulTxPackets: 120"; echo "successfulRxPackets: 340"
+                echo "NetworkCapabilities: [ Transports: WIFI Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&VALIDATED ]"
+            fi
+        } > "$RUN/wifi_status"
+    }
+    ours() { { ip rule; ip -6 rule; } | grep -cE '^(499[0-9]|50[0-9][0-9]):'; }
+    wcalls() { cat "$RUN/cmd.log" 2>/dev/null | grep -c '^wifi status$'; }
+    desc() { sed -n 's/^description=.*Status: //p' "$MOD/module.prop"; }
+    conf "$WGS_DL/wg-TW-1.conf" 203.0.113.231:51820; ctl import wg-TW-1.conf >/dev/null
+    date +%s > "$STATE/fake_hs"; ctl up wg-TW-1 >/dev/null
+    wifi_st wlan0 '"Home Net"'
+    ctl status >/dev/null; ctl poll >/dev/null
+    check "no trusted name: up, Android not asked for the Wi-Fi name, no status key" "up 0 0" "$(st state) $(wcalls) $(grep -c '^trusted_wifi=' "$STATE/status")"
+    # on the trusted Wi-Fi: off, every rule, route and link of ours gone
+    out=$(ctl trust add 'Home Net')
+    check "trust add: on that Wi-Fi the tunnel is off, the reason and the name in the status" "1 paused trusted_wifi Home Net" "$(echo "$out" | kv ok) $(st state) $(st reason) $(st trusted_wifi)"
+    check "trusted: direct, no rule 4990-5099, tables 51820/51821 empty, no wgs0" "wlan0 0  no" "$(route_of) $(ours) $(ip route show table 51820 2>/dev/null; ip -6 route show table 51820 2>/dev/null; ip route show table 51821 2>/dev/null) $(ip link show wgs0 >/dev/null 2>&1 && echo yes || echo no)"
+    check "trusted: the card names the Wi-Fi" "⏸️ Off on trusted Wi-Fi Home Net · direct connection" "$(desc)"
+    check "trusted list: stored 0600, one line, the name as hex and as typed" "600 1 486f6d65204e6574 Home Net" "$(stat -c %a "$WGS_DATA/trusted_wifi") $(grep -c . "$WGS_DATA/trusted_wifi") $(cat "$WGS_DATA/trusted_wifi")"
+    check "trust list and poll" "1 trusted=Home Net tw=486f6d65204e6574" "$(ctl trust list | kv count) $(ctl trust list | grep '^trusted=') $(ctl poll | grep '^tw=')"
+    n0=$(wcalls); ctl status >/dev/null
+    check "trusted: the name is asked again at every tick" "$((n0 + 1)) paused" "$(wcalls) $(st state)"
+    # the Action button: off, then on again - on the trusted Wi-Fi it stays off and says why
+    $TSH "$MOD/action.sh" >/dev/null 2>&1
+    out=$($TSH "$MOD/action.sh" 2>&1)
+    check "Action on a trusted Wi-Fi: saved as on, off here, in words" "wg-TW-1 paused 1" "$(setting ACTIVE) $(st state) $(echo "$out" | grep -cxF 'Off on trusted Wi-Fi Home Net - direct connection; the tunnel starts on other networks')"
+    out=$(ctl up wg-TW-1)
+    check "ctl up on a trusted Wi-Fi: the tunnel stays off there" "1 paused trusted_wifi wlan0" "$(echo "$out" | kv ok) $(st state) $(st reason) $(route_of)"
+    # a pause by you and off win
+    ctl pause 5 >/dev/null
+    check "pause wins over trusted Wi-Fi" "paused user" "$(st state) $(st reason)"
+    ctl resume >/dev/null
+    check "resume: trusted again" "paused trusted_wifi" "$(st state) $(st reason)"
+    ctl down >/dev/null
+    check "down wins: off, no status key" "off 0" "$(st state) $(grep -c '^trusted_wifi=' "$STATE/status")"
+    ctl up wg-TW-1 >/dev/null
+    # another Wi-Fi name on the same network (the same netd rules): back up at the next tick, kill switch back
+    wifi_st wlan0 '"Other Net"'; date +%s > "$STATE/fake_hs"; ctl status >/dev/null
+    check "another Wi-Fi: up at the next tick, through the tunnel" "up wgs0" "$(st state) $(route_of)"
+    check "another Wi-Fi: rules back (capture 5020-5022), no status key" "yes 0" "$([ "$(ip rule | grep -cE '^502[0-2]:')" -gt 0 ] && echo yes || echo no) $(grep -c '^trusted_wifi=' "$STATE/status")"
+    echo $(( $(date +%s) - 1000 )) > "$STATE/fake_hs"; ctl status >/dev/null; ctl status >/dev/null
+    check "another Wi-Fi, tunnel without a handshake: the kill switch holds (into the tunnel, not direct)" "not-up wgs0" "$(case "$(st state)" in down|handshaking) echo not-up ;; *) st state ;; esac) $(route_of)"
+    date +%s > "$STATE/fake_hs"
+    # not a match: each asks Android (the cache of a miss dropped first) and stays on
+    tw_miss() {
+        rm -f "$STATE/wifi_no"; _n=$(wcalls); ctl status >/dev/null
+        check "not trusted: $1" "up wgs0 $((_n + 1))" "$(st state) $(route_of) $(wcalls)"
+    }
+    wifi_st wlan0 '"Home Net 5G"'; tw_miss "a longer name (no substring match)"
+    wifi_st wlan0 '"Home"'; tw_miss "a shorter name"
+    wifi_st wlan0 '"home net"'; tw_miss "other case"
+    wifi_st wlan0 '<unknown ssid>'; tw_miss "<unknown ssid> (Android keeps the name back)"
+    wifi_st wlan0 '486f6d65204e6574'; tw_miss "the name as hex (no UTF-8 name)"
+    wifi_st wlan0 '""'; tw_miss "an empty name"
+    wifi_st wlan0 -; tw_miss "Wi-Fi not connected"
+    wifi_st wlan1 '"Home Net"'; tw_miss "the trusted name on another Wi-Fi interface than the default network"
+    printf '%s\n' "Wifi is enabled" "Wifi scanning is always available" 'Wifi is connected to "Home Net"' 'WifiInfo: SSID: "Home Net", Supplicant state: COMPLETED' > "$RUN/wifi_status"
+    tw_miss "Android 11's output (no ClientModeManager header, no interface)"
+    printf '%s\n' "Wifi is enabled" "Wifi scanning is always available" "==== Primary ClientModeManager instance ====" 'Wifi is connected to "Home Net"' 'WifiInfo: SSID: "Home Net", Supplicant state: COMPLETED' > "$RUN/wifi_status"
+    tw_miss "the non-root output (no interface)"
+    rm -f "$RUN/wifi_status"; tw_miss "no output"
+    # a name that is no UTF-8 is printed as its bytes in hex, without quotes: a typed name that looks the same never matches
+    ctl trust add 'fffe' >/dev/null; wifi_st wlan0 'fffe'; tw_miss "a no-UTF-8 name (fffe) against the typed name fffe"
+    ctl trust del 'fffe' >/dev/null
+    rm -f "$STATE/wifi_no"; WGS_CMD="$RUN/no-cmd" ctl status >/dev/null
+    check "not trusted: cmd missing" "up wgs0" "$(st state) $(route_of)"
+    # a cmd that hangs: stopped after WGS_WIFI_WAIT s, the tunnel stays on
+    printf '#!/bin/sh\nsleep 20\n' > "$FAKES/cmd-hang"; chmod 755 "$FAKES/cmd-hang"
+    rm -f "$STATE/wifi_no"; t0=$(date +%s)
+    WGS_CMD="$FAKES/cmd-hang" WGS_WIFI_WAIT=1 ctl status >/dev/null
+    check "not trusted: cmd hangs - stopped within the wait, up" "yes up" "$([ $(( $(date +%s) - t0 )) -le 5 ] && echo yes || echo no) $(st state)"
+    pkill -f "$FAKES/cmd-hang" 2>/dev/null
+    # a miss is not asked again at once (the next tick within 10 s), a change of the list is
+    wifi_st wlan0 '"Home Net"'; _n=$(wcalls); ctl status >/dev/null
+    check "a miss is kept for a while: not asked, still up" "$_n up" "$(wcalls) $(st state)"
+    ctl trust add 'Spare' >/dev/null
+    check "a list change asks at once: trusted" "paused trusted_wifi Home Net" "$(st state) $(st reason) $(st trusted_wifi)"
+    ctl trust del 'Spare' >/dev/null
+    # mobile data the default network, the Wi-Fi still connected: stays on
+    ip link add rmnet7 type veth peer name rmnet7p && ip link set rmnet7p up && ip link set rmnet7 up
+    ip addr add 10.67.0.2/24 dev rmnet7
+    ip route add 10.67.0.0/24 dev rmnet7 table 1037; ip route add default via 10.67.0.1 dev rmnet7 table 1037
+    echo "1037 rmnet7" >> "$WGS_RT_TABLES"
+    ip rule add pref 16000 fwmark 0x10067/0x1ffff iif lo lookup 1037
+    ip rule del pref 31000; ip rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1037
+    ctl status >/dev/null
+    check "mobile data the default (Wi-Fi connected to the trusted name): stays on" "up wgs0" "$(st state) $(route_of)"
+    ip rule del pref 31000; ip rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1028
+    ip rule del pref 16000 fwmark 0x10067/0x1ffff iif lo lookup 1037
+    ip link del rmnet7; sed -i '/^1037 /d' "$WGS_RT_TABLES"
+    ctl status >/dev/null
+    check "Wi-Fi the default again: off" "paused trusted_wifi" "$(st state) $(st reason)"
+    # no network: nothing asked, the kill switch as always
+    ip rule del pref 31000; ip rule del pref 16000; _n=$(wcalls)
+    echo $(( $(date +%s) - 1000 )) > "$STATE/fake_hs"; ctl status >/dev/null
+    check "no network: not trusted, not asked, the kill switch holds" "down $_n wgs0" "$(st state) $(wcalls) $(route_of)"
+    ip rule add pref 16000 fwmark 0x10064/0x1ffff iif lo lookup 1028
+    ip rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1028
+    date +%s > "$STATE/fake_hs"; ctl status >/dev/null
+    # names: quotes, $, backquote, ;, spaces, =, unicode and a newline - stored and matched byte for byte
+    for nm in "a'b\"c\$d\`e;f g" 'k=v' 'Café ☕ Wi-Fi' "$(printf 'two\nlines')"; do
+        ctl trust del 'Home Net' >/dev/null 2>&1; wifi_st wlan0 "\"$nm\""; ctl trust add "$nm" >/dev/null
+        check "name $(printf '%s' "$nm" | tr '\n' ' '): trusted, listed once" "paused 1" "$(st state) $(ctl trust list | kv count)"
+        ctl trust del "$nm" >/dev/null
+        check "name $(printf '%s' "$nm" | tr '\n' ' '): removed, up again" "up 0" "$(st state) $(ctl trust list | kv count)"
+    done
+    check "the last name removed: no list file" no "$([ -e "$WGS_DATA/trusted_wifi" ] && echo yes || echo no)"
+    check "refused: 33 bytes, <unknown ssid>, empty, del of a name not listed" "0 0 0 0" "$(ctl trust add 123456789012345678901234567890123 | kv ok) $(ctl trust add '<unknown ssid>' | kv ok) $(ctl trust add '' | kv ok) $(ctl trust del 'Nope' | kv ok)"
+    check "32 bytes taken" 1 "$(ctl trust add 12345678901234567890123456789012 | kv ok)"
+    ctl trust del 12345678901234567890123456789012 >/dev/null
+    # the lock busy: nothing changes
+    sleep 120 & holder=$!
+    mkdir "$STATE/lock" && echo "$holder" > "$STATE/lock/pid"
+    out=$($TSH -c "sleep() { :; }; . \"\$WGS_MODDIR/ctl.sh\"" ctl trust add 'Home Net' 2>&1)
+    rm -rf "$STATE/lock"; kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+    check "lock busy: trust add refused, nothing saved" "0 no" "$(echo "$out" | kv ok) $([ -e "$WGS_DATA/trusted_wifi" ] && echo yes || echo no)"
+    # the report leaves the names out
+    wifi_st wlan0 '"Home Net"'; ctl trust add 'Home Net' >/dev/null
+    check "report and log: the count, no name (the status says it is hidden)" "paused 1 0 1" "$(st state) $(ctl diag | grep -c '^== trusted Wi-Fi: 1 name(s), not shown$') $(ctl diag | grep -c 'Home Net') $(ctl diag | grep -cxF 'trusted_wifi=(name hidden)')"
+    # the watchdog: leaving the trusted Wi-Fi (netd's rules change) brings the tunnel back without a command
+    WGS_FAST=1000 $TSH "$MOD/service.sh" </dev/null >/dev/null 2>&1 &
+    _w=0; while [ ! -s "$STATE/monitor.pid" ] && [ "$_w" -lt 50 ]; do sleep 0.1; _w=$((_w + 1)); done
+    wd=$(cat "$STATE/watchdog.pid" 2>/dev/null)
+    check "watchdog on the trusted Wi-Fi: off" "paused trusted_wifi" "$(st state) $(st reason)"
+    wifi_st wlan0 -
+    ip rule del pref 31000; ip rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1028
+    _w=0; while [ "$(st state)" != up ] && [ "$_w" -lt 50 ]; do sleep 0.1; _w=$((_w + 1)); done
+    check "watchdog: the Wi-Fi left, netd's rule changed - up within 5 s through the tunnel" "up wgs0" "$(st state) $(route_of)"
+    [ -n "$wd" ] && kill "$wd" 2>/dev/null
+    _w=0; while kill -0 "$wd" 2>/dev/null && [ "$_w" -lt 50 ]; do sleep 0.1; _w=$((_w + 1)); done
+    m=$(cat "$STATE/monitor.pid" 2>/dev/null); [ -n "$m" ] && kill "$m" 2>/dev/null
+    ctl down >/dev/null; rm -f "$RUN/wifi_status"
 fi
 
 echo

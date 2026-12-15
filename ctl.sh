@@ -28,6 +28,8 @@ usage() {
         '  test <box>          speed test: BG (a country code), others or favorites' \
         '  pause <minutes>     direct connection for a while (1-1440), then back on' \
         '  resume              end a pause now' \
+        '  trust add|del <name>  the tunnel stays off while the phone is on this Wi-Fi (exact name, Android 12+)' \
+        '  trust list          the trusted Wi-Fi names' \
         '  set killswitch 0|1  1 = no internet while the tunnel is down (default)' \
         '  set ks_error 0|1    1 = with the kill switch on, no internet also while the tunnel cannot be built (error); 0 = direct then (default)' \
         '  set autoswitch 0|1  1 = when restarts do not help, try other tunnels (the same country first)' \
@@ -386,6 +388,41 @@ case "$cmd" in
         wlog INFO "ctl: pause $m min"
         tick_locked; print_status
         ;;
+    trust)
+        case "$1" in
+            list)
+                c=0
+                echo "ok=1"
+                if [ -f "$TRUSTED" ]; then
+                    while IFS= read -r l; do c=$((c + 1)); printf '%s\n' "trusted=${l#* }"; done < "$TRUSTED"
+                fi
+                echo "count=$c" ;;
+            add|del)
+                if [ $# -ne 2 ] || [ -z "$2" ]; then fail "usage: trust add|del <Wi-Fi name>"; fi
+                th=$(printf '%s' "$2" | _hex)
+                # a Wi-Fi name has 1-32 bytes; Android writes <unknown ssid> for a name it does not tell
+                if [ "$1" = add ]; then
+                    [ "${#th}" -le 64 ] || fail "a Wi-Fi name has at most 32 bytes"
+                    [ "$2" != "<unknown ssid>" ] || fail "not a Wi-Fi name: <unknown ssid>"
+                fi
+                ctl_lock
+                had=0; [ -f "$TRUSTED" ] && awk -v h="$th" '$1 == h { f = 1 } END { exit !f }' "$TRUSTED" && had=1
+                [ "$1" = add ] || [ "$had" = 1 ] || fail "not a trusted Wi-Fi: $2"
+                tw="$TRUSTED.tmp.$$"
+                {
+                    [ ! -f "$TRUSTED" ] || awk -v h="$th" '$1 != h' "$TRUSTED"
+                    [ "$1" = del ] || printf '%s %s\n' "$th" "$(printf '%s' "$2" | tr '\n' ' ')"
+                } > "$tw" || { rm -f "$tw"; fail "cannot write $TRUSTED"; }
+                chmod 600 "$tw" || { rm -f "$tw"; fail "cannot write $TRUSTED"; }
+                if [ -s "$tw" ]; then mv -f "$tw" "$TRUSTED" || { rm -f "$tw"; fail "cannot write $TRUSTED"; }
+                else rm -f "$tw" "$TRUSTED"; fi
+                rm -f "$STATE/wifi_no"
+                # the count, not the name: the log goes into the report
+                wlog INFO "ctl: trusted Wi-Fi $( [ "$1" = add ] && echo added || echo removed) - $(grep -c . "$TRUSTED" 2>/dev/null || echo 0) in the list"
+                tick_locked; print_status ;;
+            *) fail "usage: trust add|del <Wi-Fi name> | trust list" ;;
+        esac
+        ;;
     resume)
         ctl_lock
         rm -f "$STATE/pause_until" "$STATE/heal"
@@ -493,6 +530,8 @@ case "$cmd" in
         if watchdog_alive; then echo "watchdog=running"; else echo "watchdog=stopped"; fi
         t=$(cat "$STATE/tick" 2>/dev/null); [ -n "$t" ] && echo "tick_age=$(( $(epoch_now) - t ))"
         tun_rows
+        # the trusted Wi-Fi names as hex (any byte, no quoting): the WebUI's list
+        [ ! -f "$TRUSTED" ] || sed -n 's/^\([0-9a-f][0-9a-f]*\) .*/tw=\1/p' "$TRUSTED"
         # the backup zip's time and size: the WebUI reloads its Backup card when they change
         printf '%s\n' "backup_sig=$(stat -c '%Y %s' "$BKZIP" 2>/dev/null)"
         echo "awg_kernel=$(awg_kernel_ver)"
@@ -567,10 +606,12 @@ case "$cmd" in
         echo "awg $("$AWG" --version 2>/dev/null | awk '{ print $2; exit }')"
         if awg_kernel_ok; then echo "amneziawg kernel $(awg_kernel_ver)"; else echo "amneziawg kernel: no"; fi
         if watchdog_alive; then echo "watchdog running"; else echo "watchdog STOPPED"; fi
-        echo; echo "== status"; cat "$STATE/status" 2>/dev/null
+        # the trusted Wi-Fi names are left out (a report gets shared): their count only
+        echo; echo "== status"; sed 's/^trusted_wifi=.*/trusted_wifi=(name hidden)/' "$STATE/status" 2>/dev/null
         echo; echo "== settings"; grep -v '^#' "$CONF" 2>/dev/null
         [ -f "$STATE/heal" ] && { echo; echo "== recovery"; cat "$STATE/heal"; }
         echo; echo "== favorites"; fav_names
+        echo; echo "== trusted Wi-Fi: $(grep -c . "$TRUSTED" 2>/dev/null || echo 0) name(s), not shown"
         echo; echo "== backup"; if [ "$(bk_count)" -gt 0 ]; then echo "$BKZIP: $(bk_count) tunnels, created $(bk_created)"; else echo "none ($BKZIP)"; fi
         echo; echo "== speed test (address|handshake ms|ping ms|result|epoch|tunnels)"; cat "$TEST_FILE" 2>/dev/null
         echo; echo "== tunnels"; for n in $(tun_names); do if tun_parse "$(tun_file "$n")"; then printf '%s\n' "$n $T_EP $T_ADDR $T_TYPE"; else printf '%s\n' "$n INVALID: $T_ERR"; fi; done
