@@ -4402,6 +4402,12 @@ if want trust_wifi; then
     ctl trust add 'Spare' >/dev/null
     check "a list change asks at once: trusted" "paused trusted_wifi Home Net" "$(st state) $(st reason) $(st trusted_wifi)"
     ctl trust del 'Spare' >/dev/null
+    # a miss kept from before a reboot: its time is the old uptime, later than
+    # the new one - the boot drops it, the trusted Wi-Fi counts at once
+    wifi_st wlan0 '"Other Net"'; rm -f "$STATE/wifi_no"; ctl status >/dev/null
+    sed -i '2s/.*/99999999/' "$STATE/wifi_no"; wifi_st wlan0 '"Home Net"'
+    $TSH "$MOD/post-fs-data.sh" >/dev/null 2>&1; ctl status >/dev/null
+    check "a miss cached before a reboot: dropped at boot, trusted at once" "paused trusted_wifi" "$(st state) $(st reason)"
     # names whose hex is digits only (Guest WiFi 1 / 2): compared as text, not as numbers
     ctl trust del 'Home Net' >/dev/null
     wifi_st wlan0 '"Guest WiFi 2"'; ctl trust add 'Guest WiFi 1' >/dev/null
