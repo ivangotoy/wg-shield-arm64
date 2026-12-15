@@ -245,6 +245,32 @@ process.on('exit', () => { if (!asyncDone) { console.log('  FAIL the openExt che
     let hx = '';
     try { vm.runInContext('renderSettings', ctx)({ ...vm.runInContext('parseKV', ctx)('ok=1\ntw=fffe\ntw=' + hex('k=v') + '\n'), state: 'up' }); hx = (sEls['tw-list'] || {}).innerHTML || ''; } catch (e) { hx = ''; }
     check('trusted Wi-Fi list: a name that is no UTF-8 shown as its hex, the others as text', hx.includes('<b>fffe</b>') && hx.includes('<b>k=v</b>'));
+    // on the trusted Wi-Fi the note names it
+    vm.runInContext('renderSettings', ctx)({ ...vm.runInContext('parseKV', ctx)('ok=1\ntw=' + hex('Home Net') + '\n'), state: 'paused', reason: 'trusted_wifi', trusted_wifi: 'Home Net' });
+    check('trusted Wi-Fi note: on the trusted Wi-Fi it names it', ((sEls['tw-note'] || {}).textContent || '').includes('Home Net'));
+    // Add and Remove after ctl answers: an empty field sends nothing; a saved
+    // name empties the field, a refused one stays; each answer in a toast,
+    // the phone on the added Wi-Fi said so
+    const toasts = [], toastW = ctx.toast;
+    let ans = 'ok=1\n';
+    ctx.toast = (m, k) => toasts.push((k || '') + ':' + m);
+    ctx.clearTimeout = () => {}; ctx.poll = async () => {};
+    ctx.ctl = async a => { calls.push(a); return ans; };
+    const fld = ctx.document.getElementById('tw-name');
+    const add = async (v, a) => { calls.length = 0; toasts.length = 0; fld.value = v; ans = a; await fn('addTrusted')({}); return [calls.length, fld.value, toasts.join('|')]; };
+    let r = await add('', 'ok=1\n');
+    check('trusted Wi-Fi Add, empty field: no ctl call, an error toast', r[0] === 0 && r[2].startsWith('err:'));
+    r = await add('Home Net', 'ok=1\nreason=trusted_wifi\n');
+    check('trusted Wi-Fi Add, saved while on it: field emptied, the toast says the tunnel is off', r[0] === 1 && r[1] === '' && r[2].startsWith('ok:Home Net') && r[2].includes('the tunnel is off'));
+    r = await add('Home Net', 'ok=1\n');
+    check('trusted Wi-Fi Add, saved elsewhere: field emptied, no "tunnel is off"', r[0] === 1 && r[1] === '' && r[2].startsWith('ok:Home Net') && !r[2].includes('tunnel is off'));
+    r = await add('Home Net', 'ok=0\nerror=busy - try again\n');
+    check('trusted Wi-Fi Add, refused: the name stays in the field, the error in the toast', r[0] === 1 && r[1] === 'Home Net' && r[2] === 'err:busy - try again');
+    const rb = { c: new Set(), textContent: '✕' };
+    rb.classList = { contains: x => rb.c.has(x), add: x => rb.c.add(x), remove: x => rb.c.delete(x) };
+    const del = async a => { toasts.length = 0; ans = a; await fn('delTrusted')(rb, 0); await fn('delTrusted')(rb, 0); return toasts.join('|'); };
+    check('trusted Wi-Fi Remove: done and refused each in a toast', (await del('ok=1\n')) === 'ok:Home Net: no longer trusted' && (await del('ok=0\nerror=busy - try again\n')) === 'err:busy - try again');
+    ctx.toast = toastW; ctx.ctl = ctlW; ctx.poll = pollW; ctx.clearTimeout = ctW;
   }
   // the banner (an error's reason, a recovery step) and the toast show a long
   // message whole: every style rule of theirs wraps, none cuts it to one line
