@@ -227,7 +227,8 @@ trust_check() {
     wifi_name "$_tif"
     if [ -n "$_wn" ]; then
         _th=$(printf '%s' "$_wn" | _hex)
-        ST_WIFI=$(awk -v h="$_th" '$1 == h { sub(/^[^ ]* /, ""); print; exit }' "$TRUSTED" 2>/dev/null)
+        # ("" makes it a text comparison: hex of digits only would compare as numbers)
+        ST_WIFI=$(awk -v h="$_th" '($1 "") == (h "") { sub(/^[^ ]* /, ""); print; exit }' "$TRUSTED" 2>/dev/null)
     fi
     _wn=""
     if [ -n "$ST_WIFI" ]; then rm -f "$_tc"; unset _tif _tk _tc _ta _th; return 0; fi

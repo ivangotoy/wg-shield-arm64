@@ -4394,6 +4394,15 @@ if want trust_wifi; then
     ctl trust add 'Spare' >/dev/null
     check "a list change asks at once: trusted" "paused trusted_wifi Home Net" "$(st state) $(st reason) $(st trusted_wifi)"
     ctl trust del 'Spare' >/dev/null
+    # names whose hex is digits only (Guest WiFi 1 / 2): compared as text, not as numbers
+    ctl trust del 'Home Net' >/dev/null
+    wifi_st wlan0 '"Guest WiFi 2"'; ctl trust add 'Guest WiFi 1' >/dev/null
+    check "digits-only hex: Guest WiFi 2 is not Guest WiFi 1" "up wgs0" "$(st state) $(route_of)"
+    ctl trust add 'Guest WiFi 2' >/dev/null
+    check "digits-only hex: both listed, Guest WiFi 2 trusted" "2 paused Guest WiFi 2" "$(ctl trust list | kv count) $(st state) $(st trusted_wifi)"
+    ctl trust del 'Guest WiFi 2' >/dev/null
+    check "digits-only hex: deleting one keeps the other" "1 trusted=Guest WiFi 1 up" "$(ctl trust list | kv count) $(ctl trust list | grep '^trusted=') $(st state)"
+    ctl trust del 'Guest WiFi 1' >/dev/null; wifi_st wlan0 '"Home Net"'; ctl trust add 'Home Net' >/dev/null
     # mobile data the default network, the Wi-Fi still connected: stays on
     ip link add rmnet7 type veth peer name rmnet7p && ip link set rmnet7p up && ip link set rmnet7 up
     ip addr add 10.67.0.2/24 dev rmnet7

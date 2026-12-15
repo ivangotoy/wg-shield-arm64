@@ -406,11 +406,12 @@ case "$cmd" in
                     [ "$2" != "<unknown ssid>" ] || fail "not a Wi-Fi name: <unknown ssid>"
                 fi
                 ctl_lock
-                had=0; [ -f "$TRUSTED" ] && awk -v h="$th" '$1 == h { f = 1 } END { exit !f }' "$TRUSTED" && had=1
+                # text comparisons: a hex of digits only would compare as a number
+                had=0; [ -f "$TRUSTED" ] && awk -v h="$th" '($1 "") == (h "") { f = 1 } END { exit !f }' "$TRUSTED" && had=1
                 [ "$1" = add ] || [ "$had" = 1 ] || fail "not a trusted Wi-Fi: $2"
                 tw="$TRUSTED.tmp.$$"
                 {
-                    [ ! -f "$TRUSTED" ] || awk -v h="$th" '$1 != h' "$TRUSTED"
+                    [ ! -f "$TRUSTED" ] || awk -v h="$th" '($1 "") != (h "")' "$TRUSTED"
                     [ "$1" = del ] || printf '%s %s\n' "$th" "$(printf '%s' "$2" | tr '\n' ' ')"
                 } > "$tw" || { rm -f "$tw"; fail "cannot write $TRUSTED"; }
                 chmod 600 "$tw" || { rm -f "$tw"; fail "cannot write $TRUSTED"; }
