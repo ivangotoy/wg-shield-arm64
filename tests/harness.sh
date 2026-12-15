@@ -3362,6 +3362,14 @@ if want ci_release; then
     check "release body: a section over Linux's 128 KiB for one argument once JSON-escaped: published, cut at 60000 escaped characters" "notes_big: rc=0 section=yes cut=yes" "$(echo "$out" | grep '^notes_big: ')"
     check "release body with this repo's CHANGELOG.md: its newest fork section, nothing else" "notes_real: rc=0 header_vc=6 section=yes first=yes older=no other=no" "$(echo "$out" | grep '^notes_real: ' | sed 's/ chars=[0-9]*$//')"
     check "build step: the zip holds the module's files and THIRD_PARTY_NOTICES.md" "build: rc=0 top=LICENSE META-INF THIRD_PARTY_NOTICES.md action.sh ctl.sh customize.sh module.prop post-fs-data.sh service.sh sh system uninstall.sh webroot wg-shield.png" "$(echo "$out" | grep '^build: ')"
+    # module-ci.sh prop_get under pipefail, cut from the script and run as it runs it: the first value of
+    # a key with many lines (module.prop in the zip is build-user data), not a SIGPIPE exit (status 141,
+    # no error line) from a reader that quits after line 1
+    PGD="$RUN/ci-pipefail"; rm -rf "$PGD"; mkdir -p "$PGD"
+    { printf 'id=x\nversion=v1-first\n'; awk 'BEGIN { for (i = 0; i < 40000; i++) print "version=v0-dup" }'; } > "$PGD/module.prop"
+    pg_out=$(bash -c 'set -euo pipefail; eval "$(sed -n "/^prop_get() /p" "$1")"; v="$(prop_get version "$2")"; echo "v=$v"' _ "$REPO/.forgejo/module-ci.sh" "$PGD/module.prop" 2>&1); pg_rc=$?
+    check "release: prop_get of a key on 40000 lines under pipefail: the first value, no SIGPIPE exit" "0:v=v1-first" "$pg_rc:$pg_out"
+
     check "build step: the copy of the tree holds no test run" no "$([ -e "$RUN/ci/build/tests/.run" ] && echo yes || echo no)"
 fi
 
