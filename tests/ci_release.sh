@@ -45,7 +45,14 @@
 #                 named after upstream's version and published at the dispatched
 #                 commit, main gains only the update.json commit
 #   json_reject   the same, the forge refuses only the update.json commit after
-#                 the publish: the release stays, the job fails
+#                 the publish: the release stays, the job fails (after a bounded
+#                 number of pushes)
+#   push_race     the same as up_merged, a foreign commit lands on main between
+#                 the release's fetch and its first push of update.json: fetched
+#                 again, the update.json commit made on the new tip, the foreign
+#                 commit kept
+#   push_lost     the same, the first push of update.json lands but its reply is
+#                 lost: the retry finds the files on main, no second commit
 #   build_env     the build step run with a token and another variable in
 #                 its environment: build() sees neither, the listed ones it does
 #   up_moved_base main had merged upstream already (no merge built), upstream
@@ -248,6 +255,25 @@ if [ -n "\$net" ]; then
     echo "git \$net auth=\$ok" >> "\$CI_FAKE/auth"
     [ "\$ok" = yes ] || { echo "fatal: Authentication failed (example)" >&2; exit 128; }
 fi
+# push_race: before the release's first push to the forge, another commit lands on main there
+# (a clone of the forge's repo by the real git, not counted in auth). push_lost: the first push
+# lands, its reply is lost (git fails)
+if [ "\$net" = push ] && [ ! -e "\$CI_FAKE/raced" ]; then
+    case "\${CI_FAKE_MODE:-}" in
+        push_race)
+            : > "\$CI_FAKE/raced"
+            "$(command -v git)" clone -q "\$CI_FAKE_BARE" "\$CI_FAKE/foreign" &&
+            printf 'foreign\\n' > "\$CI_FAKE/foreign/foreign.txt" &&
+            "$(command -v git)" -C "\$CI_FAKE/foreign" add foreign.txt &&
+            "$(command -v git)" -C "\$CI_FAKE/foreign" -c user.name=Other -c user.email=other@example.invalid commit -q -m 'foreign commit' &&
+            "$(command -v git)" -C "\$CI_FAKE/foreign" push -q origin HEAD:refs/heads/main || { echo "push_race: no foreign commit (example)" >&2; exit 1; }
+            "$(command -v git)" -C "\$CI_FAKE/foreign" rev-parse HEAD > "\$CI_FAKE/foreign.sha" ;;
+        push_lost)
+            : > "\$CI_FAKE/raced"
+            "$(command -v git)" "\$@" || exit
+            echo "fatal: the remote end hung up unexpectedly (example)" >&2; exit 128 ;;
+    esac
+fi
 exec "$(command -v git)" "\$@"
 EOF
 chmod 755 "$D/bin/git"
@@ -401,7 +427,7 @@ rs_build() {  # rs_build DIR - the build step, as root (stubs as above)
 }
 rs_release() {  # rs_release DIR - the release step on the build's results
     ( cd "$1" && env PATH="$D/bin:$PATH" HOME="$D/home" TMPDIR="$D/tmp" GIT_CONFIG_GLOBAL="$1/gitconfig" GIT_CONFIG_NOSYSTEM=1 \
-        CI_FAKE="$1/fake" CI_FAKE_MODE=ok CI_FAKE_BARE="$1/forge.git" \
+        CI_FAKE="$1/fake" CI_FAKE_MODE="${RS_MODE:-ok}" CI_FAKE_BARE="$1/forge.git" \
         RELEASE_TOKEN="$(printf 'tok-%s' example)" SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$RS_BASE" RUN_NUMBER=3 \
         bash "$S" release "$1/repo" > "$1/release.log" 2>&1 )
 }
@@ -431,8 +457,19 @@ EOF
     uj=$(git --git-dir="$R/forge.git" show main:update.json | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d.get("version"), d.get("versionCode"))')
     case "$mode" in
         up_merged) echo "$mode: build_rc=$brc release_rc=$rrc released=$uj target=$([ "$(cat "$R/fake/target" 2>/dev/null)" = "$RS_BASE" ] && echo base || echo other) main_parent=$([ "$(git --git-dir="$R/forge.git" rev-parse main^)" = "$RS_BASE" ] && echo base || echo other) desc=$(grep -c 'up@main' "$R/repo/.ci-out/desc")" ;;
-        *) echo "$mode: build_rc=$brc release_rc=$rrc deleted=$(sed -n 's#^DELETE /api/v1/repos/o/r##p' "$R/fake/calls" | tr '\n' ' ')patches=$(grep -c '^PATCH ' "$R/fake/calls") main_at_base=$([ "$(git --git-dir="$R/forge.git" rev-parse main)" = "$RS_BASE" ] && echo yes || echo no) update_json_main=$(git --git-dir="$R/forge.git" show main:update.json | grep -c '1.0-ci2')" ;;
+        *) echo "$mode: build_rc=$brc release_rc=$rrc deleted=$(sed -n 's#^DELETE /api/v1/repos/o/r##p' "$R/fake/calls" | tr '\n' ' ')patches=$(grep -c '^PATCH ' "$R/fake/calls") main_at_base=$([ "$(git --git-dir="$R/forge.git" rev-parse main)" = "$RS_BASE" ] && echo yes || echo no) update_json_main=$(git --git-dir="$R/forge.git" show main:update.json | grep -c '1.0-ci2') pushes=$(grep -c '^git push ' "$R/fake/auth")" ;;
     esac
+done
+# push_race / push_lost: main merged upstream by hand (as up_merged); the git stub lands a foreign
+# commit on main before the first push of update.json (push_race), or loses the first push's reply
+# (push_lost). Every commit on main since the dispatched one, newest first, by its subject
+for mode in push_race push_lost; do
+    R="$D/$mode"; mkdir -p "$R/fake"; rs_repos "$R"; rs_merge "$R"
+    rs_build "$R"; brc=$?
+    RS_MODE=$mode rs_release "$R"; rrc=$?
+    uj=$(git --git-dir="$R/forge.git" show main:update.json | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d.get("version"), d.get("versionCode"))')
+    subj=$(git --git-dir="$R/forge.git" log --format=%s "$RS_BASE..main" | tr '\n' '|' | sed 's/|$//')
+    echo "$mode: build_rc=$brc release_rc=$rrc released=$uj pushes=$(grep -c '^git push ' "$R/fake/auth") main=$subj foreign_kept=$([ -s "$R/fake/foreign.sha" ] && git --git-dir="$R/forge.git" merge-base --is-ancestor "$(cat "$R/fake/foreign.sha")" main && echo yes || echo no) module_prop=$(git --git-dir="$R/forge.git" show main:module.prop | grep -E '^(version|versionCode)=' | tr '\n' ' ' | sed 's/ $//')"
 done
 # build_env: the build user's environment holds only the listed variables:
 # a forge token or any other variable of the caller never reaches build()
