@@ -239,6 +239,12 @@ process.on('exit', () => { if (!asyncDone) { console.log('  FAIL the openExt che
       check(`trusted Wi-Fi Remove ${JSON.stringify(names[i])}: asks first, then ctl trust del gets it whole`, first === 0 && calls.length === 1 && calls[0].startsWith('trust del ') && shWord(calls[0].slice(10)) === names[i]);
     }
     ctx.ctl = ctlW; ctx.poll = pollW; ctx.clearTimeout = ctW;
+    // a name that is no UTF-8 (tw=fffe: the bytes ff fe, added with ctl):
+    // shown as its hex, the rest of the list as text
+    vm.runInContext('typeof _twSig === "undefined" || (_twSig = null)', ctx);
+    let hx = '';
+    try { vm.runInContext('renderSettings', ctx)({ ...vm.runInContext('parseKV', ctx)('ok=1\ntw=fffe\ntw=' + hex('k=v') + '\n'), state: 'up' }); hx = (sEls['tw-list'] || {}).innerHTML || ''; } catch (e) { hx = ''; }
+    check('trusted Wi-Fi list: a name that is no UTF-8 shown as its hex, the others as text', hx.includes('<b>fffe</b>') && hx.includes('<b>k=v</b>'));
   }
   // the banner (an error's reason, a recovery step) and the toast show a long
   // message whole: every style rule of theirs wraps, none cuts it to one line
