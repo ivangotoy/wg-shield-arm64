@@ -1748,7 +1748,7 @@ if want ks_error; then
     mv "$WGS_DATA/tunnels/wg-KE-1.conf" "$RUN/ke1.conf"
     ctl status >/dev/null
     check "default: error = direct connection, everything removed" "error tunnel_missing wlan0 0 0 no" "$(st state) $(st reason) $(route_of) $(r4 5020) $(ip route show table 51820 2>/dev/null | grep -c .) $(ip link show wgs0 >/dev/null 2>&1 && echo yes || echo no)"
-    check "default: logged and described as direct" "1 0 1" "$(logn 'state: error (tunnel_missing) - direct connection') $(logn 'state: error (tunnel_missing) - kill switch blocks traffic') $(desc | grep -c 'Error: tunnel_missing · direct connection')"
+    check "default: logged and described as direct" "1 0 1" "$(logn 'state: error (tunnel_missing) - direct connection') $(logn 'state: error (tunnel_missing) - kill switch blocks traffic') $(desc | grep -cxF '⚠️ Error: the tunnel file is missing · direct connection')"
     # settings written by an older version: no KS_ERROR line
     grep -v '^KS_ERROR=' "$WGS_DATA/settings.conf" > "$RUN/settings.old"; cp "$RUN/settings.old" "$WGS_DATA/settings.conf"
     ctl status >/dev/null
@@ -1766,7 +1766,7 @@ if want ks_error; then
         echo "  skip uid case (no --map-auto)"
     fi
     check "a socket bound to the network is blocked too" blocked "$(ip route get 1.1.1.1 mark 0x10064 2>&1 | grep -q 'dev ' && echo open || echo blocked)"
-    check "logged, described" "1 1" "$(logn 'state: error (tunnel_missing) - kill switch blocks traffic') $(desc | grep -c 'Error: tunnel_missing · internet blocked (kill switch)')"
+    check "logged, described" "1 1" "$(logn 'state: error (tunnel_missing) - kill switch blocks traffic') $(desc | grep -cxF '⚠️ Error: the tunnel file is missing · internet blocked (kill switch)')"
     check "no DNS redirect left" 0 "$(nat | grep -c wgs_dns)"
     w0=$(grep -c 'WARN' "$WGS_DATA/logs/wg-shield.log")
     ctl status >/dev/null; ctl status >/dev/null
@@ -1816,6 +1816,7 @@ if want ks_error; then
     ctl status >/dev/null
     check "invalid tunnel file: error, blocked, the old tunnel's interface and endpoint rule gone" "error blocked no 0 0" "$(st state) $(route_of) $(ip link show wgs0 >/dev/null 2>&1 && echo yes || echo no) $(r4 5000) $(nat | grep -c wgs_dns)"
     check "its reason in the log line" 1 "$(logn 'state: error (invalid_tunnel: .*) - kill switch blocks traffic')"
+    check "described in words, with what is wrong" 1 "$(desc | grep -cxF "⚠️ Error: the tunnel file is invalid: Endpoint is not a valid IPv4 address (got '999.1.1.1:51820') · internet blocked (kill switch)")"
     ctl status >/dev/null
     check "still blocked at the next tick" "error blocked 1" "$(st state) $(route_of) $(r4 5020)"
     # another tunnel switched on
@@ -2348,6 +2349,12 @@ if want backslash_out; then
     ctl status >/dev/null
     check "state error with the text in its reason" "error 1" "$(st state) $(st reason | grep -cF 'x\nupdateJson=u:1')"
     check "module.prop: still one description line, no line added" "$lines0 1 1" "$(grep -c . "$MOD/module.prop") $(grep -c '^description=' "$MOD/module.prop") $(grep -c '^updateJson=' "$MOD/module.prop")"
+    check "module.prop: the reason in words, the file's text whole" 1 "$(grep -cxF "description=Always-on kernel WireGuard / AmneziaWG tunnel without an app, with kill switch. Status: ⚠️ Error: the tunnel file is invalid: Endpoint must be an IPv4 address, an IPv6 address in brackets or a host name (got 'x\nupdateJson=u:1') · direct connection" "$MOD/module.prop")"
+    # & / | in it (what a sed replacement would read) stay as written
+    sed -i 's#^Endpoint = .*#Endpoint = a\&b/c|d:51820#' "$WGS_DATA/tunnels/wg-BS-1.conf"
+    ctl status >/dev/null
+    check "module.prop: & / | kept, one description line" "$lines0 1" "$(grep -c . "$MOD/module.prop") $(grep -cxF "description=Always-on kernel WireGuard / AmneziaWG tunnel without an app, with kill switch. Status: ⚠️ Error: the tunnel file is invalid: Endpoint must be an IPv4 address, an IPv6 address in brackets or a host name (got 'a&b/c|d:51820') · direct connection" "$MOD/module.prop")"
+    sed -i 's#^Endpoint = .*#Endpoint = x\\nupdateJson=u:1#' "$WGS_DATA/tunnels/wg-BS-1.conf"
     out=$(ctl up wg-BS-1 2>&1)
     check "up refused: one error line, nothing else" "2 1 0" "$(echo "$out" | grep -c .) $(echo "$out" | grep -c '^error=tunnel wg-BS-1 is invalid') $(echo "$out" | grep -c '^updateJson=')"
     check "list: one line for the tunnel" "1 0" "$(ctl list | grep -c '^tunnel=wg-BS-1 invalid=1') $(ctl list | grep -c '^updateJson=')"
@@ -3906,6 +3913,7 @@ EOF
     chmod 755 "$RUN/ip-wgveth"
     out=$(unset WGS_LINKTYPE; WGS_IP="$RUN/ip-wgveth" WGS_UP_WAIT=1 ctl up wg-KL-1 2>&1)
     check "setconf refused: the state says so" "error fake-wg_setconf_failed" "$(st state) $(st reason)"
+    check "setconf refused: the module's card shows this reason without words as it is" 1 "$(grep -c '^description=.* Status: ⚠️ Error: fake-wg_setconf_failed · ' "$MOD/module.prop")"
     check "setconf refused: the log has the message with the quoted line cut" 1 "$(grep -cF 'fake-wg setconf (wg-KL-1): Line unrecognized: `…'"'"' Configuration parsing error' "$WGS_DATA/logs/wg-shield.log")"
     check "setconf refused: no key in the output, the log or a state file" "0 0 " "$(printf '%s\n' "$out" | grep -cE "$keys") $(grep -cE "$keys" "$WGS_DATA/logs/wg-shield.log") $(grep -rlE "$keys" "$WGS_DATA" 2>/dev/null | grep -v "^$WGS_DATA/tunnels/[^/]*\.conf\$")"
     rm -f "$RUN/ip-wgveth"
@@ -4238,6 +4246,29 @@ if want action_toggle; then
     out=$($TSH "$MOD/action.sh" 2>&1)
     check "Action, off: the last tunnel (not the first) on again" "1 1 up wgs0 wg-AC-2" "$(echo "$out" | grep -c '^Turning the tunnel on') $(echo "$out" | grep -c '^Protected: wg-AC-2 (handshake ') $(st state) $(route_of) $(setting ACTIVE)"
     ctl down >/dev/null
+    # not up: the Action button says why in words, not as a status token
+    # (an IPv6 server, and this fake phone has no IPv6)
+    conf "$WGS_DL/wg-AC-6.conf" '[2001:db8::1]:51820'; ctl import wg-AC-6.conf >/dev/null
+    ctl up wg-AC-6 >/dev/null; ctl down >/dev/null
+    out=$($TSH "$MOD/action.sh" 2>&1)
+    check "Action, an error: the reason in words" "error endpoint_needs_ipv6 1 0" "$(st state) $(st reason) $(echo "$out" | grep -cxF 'Error: the server address is IPv6 - this network has no IPv6, or IPv6 is off on this phone') $(echo "$out" | grep -c 'endpoint_needs_ipv6')"
+    ctl up wg-AC-2 >/dev/null; ctl down >/dev/null
+    # the last handshake long ago and no network: down (recovery waits for a network)
+    echo $(( $(date +%s) - 1000 )) > "$STATE/fake_hs"
+    ip rule del pref 31000; ip rule del pref 16000
+    out=$($TSH "$MOD/action.sh" 2>&1)
+    check "Action, down: the reason in words" "down no_network 1" "$(st state) $(st reason) $(echo "$out" | grep -cxF 'Tunnel down: no network')"
+    ip rule add pref 16000 fwmark 0x10064/0x1ffff iif lo lookup 1028
+    ip rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1028
+    ctl down >/dev/null
+    if [ "${WGS_UIDS:-}" = 1 ]; then
+        date +%s > "$STATE/fake_hs"
+        ip rule add pref 13000 fwmark 0x0/0x20000 iif lo uidrange 10000-19999 lookup 1028
+        out=$($TSH "$MOD/action.sh" 2>&1)
+        check "Action, an Android VPN: paused, in words" "paused android_vpn 1" "$(st state) $(st reason) $(echo "$out" | grep -cxF 'Paused: another VPN is active')"
+        ip rule del pref 13000
+        ctl down >/dev/null
+    fi
 fi
 
 echo

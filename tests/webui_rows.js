@@ -42,6 +42,18 @@ for (const f of fs.readdirSync(dir).filter(n => /\.html?$/i.test(n)).sort()) {
   const t = fs.readFileSync(path.join(dir, f), 'utf8');
   check(`${f}: no link or script navigates the WebUI to an outside site`, !nav.some(r => r.test(t)));
 }
+// the manager's description line and Action button (sh/common.sh reason_words)
+// say the error reasons in the WebUI's words: the same tokens, the same words,
+// besides them only the down and paused reasons
+{
+  const sh = fs.readFileSync(path.join(dir, '..', 'sh', 'common.sh'), 'utf8');
+  const body = (sh.match(/\nreason_words\(\) \{\n([\s\S]*?)\n\}\n/) || [, ''])[1];
+  const words = Object.fromEntries([...body.matchAll(/^\s+([a-z0-9_]+)\) printf '%s\\n' '([^']*)' ;;$/gm)].map(m => [m[1], m[2]]));
+  const R = vm.runInContext('REASON', ctx), downPaused = ['no_handshake', 'no_answer', 'no_network', 'android_vpn'];
+  check('sh reason words: every WebUI error reason, in the same words', Object.keys(R).length > 0 && Object.keys(R).every(k => words[k] === R[k]));
+  check('sh reason words: no tokens besides the WebUI error reasons and the down/paused reasons', Object.keys(words).sort().join() === [...Object.keys(R), ...downPaused].sort().join());
+  check('sh reason words: invalid_tunnel keeps what is wrong after the WebUI\'s words', body.includes(`"invalid_tunnel: "*) printf '%s\\n' "${vm.runInContext('reasonText', ctx)('invalid_tunnel: ')}\${1#invalid_tunnel: }"`));
+}
 if (process.argv[3]) {
   const want = process.argv.slice(4).sort();
   const r = vm.runInContext('parseKV', ctx)(fs.readFileSync(process.argv[3], 'utf8'));

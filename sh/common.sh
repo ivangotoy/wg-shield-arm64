@@ -391,6 +391,30 @@ layout_migrate() {
     unset _lm_none
 }
 
+# a status reason= in words, for the manager's description line and Action
+# button. The error reasons have the WebUI's words (webroot/index.html REASON,
+# the same tokens), then the down reasons (the route picture's words) and the
+# paused one Action can meet (it clears a pause by you); invalid_tunnel keeps
+# what is wrong, and a token without words stays as it is
+reason_words() {
+    case "$1" in
+        no_kernel_wireguard) printf '%s\n' 'this kernel has no WireGuard' ;;
+        no_kernel_amneziawg) printf '%s\n' 'no AmneziaWG in this kernel' ;;
+        wg_tool_missing) printf '%s\n' 'the wg tool is missing - reinstall the module' ;;
+        awg_tool_missing) printf '%s\n' 'the awg tool is missing - reinstall the module' ;;
+        wg_setconf_failed) printf '%s\n' 'the tunnel file was refused (see Log)' ;;
+        awg_setconf_failed) printf '%s\n' 'the AmneziaWG settings were refused (see Log)' ;;
+        tunnel_missing) printf '%s\n' 'the tunnel file is missing' ;;
+        endpoint_needs_ipv6) printf '%s\n' 'the server address is IPv6 - this network has no IPv6, or IPv6 is off on this phone' ;;
+        "invalid_tunnel: "*) printf '%s\n' "the tunnel file is invalid: ${1#invalid_tunnel: }" ;;
+        no_handshake) printf '%s\n' 'no handshake' ;;
+        no_answer) printf '%s\n' 'no answer' ;;
+        no_network) printf '%s\n' 'no network' ;;
+        android_vpn) printf '%s\n' 'another VPN is active' ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+
 module_desc() {  # keep the manager's description line in sync with the state
     prop="$MODDIR/module.prop"
     [ -w "$prop" ] || return 0
@@ -399,7 +423,7 @@ module_desc() {  # keep the manager's description line in sync with the state
         handshaking) if [ "$ST_REASON" = recovering ]; then d="🟡 Recovering ($ST_RECOVER) · $ST_TUNNEL"; else d="🟡 Connecting · $ST_TUNNEL$( [ "$ST_TYPE" = amneziawg ] && echo ' (AmneziaWG)')"; fi ;;
         down) if [ "$S_KILLSWITCH" = 1 ]; then d="🔴 Tunnel down · internet blocked (kill switch)"; else d="🔴 Tunnel down · direct connection"; fi ;;
         paused) if [ "$ST_REASON" = user ]; then d="⏸️ Paused · direct connection"; else d="⏸️ Paused · another VPN is active"; fi ;;
-        error) if [ "$ST_BLOCK" = 1 ]; then d="⚠️ Error: $ST_REASON · internet blocked (kill switch)"; else d="⚠️ Error: $ST_REASON · direct connection"; fi ;;
+        error) if [ "$ST_BLOCK" = 1 ]; then d="⚠️ Error: $(reason_words "$ST_REASON") · internet blocked (kill switch)"; else d="⚠️ Error: $(reason_words "$ST_REASON") · direct connection"; fi ;;
         *) d="⚪ Off · direct connection" ;;
     esac
     line="description=Always-on kernel WireGuard / AmneziaWG tunnel without an app, with kill switch. Status: $d"

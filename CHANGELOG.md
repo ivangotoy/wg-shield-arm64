@@ -41,6 +41,10 @@ Fixes after 2.10 - by [ivangotoy](https://github.com/ivangotoy) (PR #6).
 
 * **WebUI: a switch or *Check every* no longer makes the last tapped button pulse** - an action marks the button tapped for it as working (it pulses and takes no taps until the action ends); a switch or the select has no button, so the last button tapped before it (a tab, for example) was marked instead and could not be tapped meanwhile. Now only the button of that tap is marked
 
+### Fork fixes after 2.10.1-ci28
+
+* **The manager's module card and Action button say in words why the tunnel is not up** - they showed the status token (*Error: endpoint_needs_ipv6*, *State: down no_network*, *State: paused android_vpn*). They now say it in words, an error in the WebUI's words: *Error: the tunnel file is missing · direct connection* on the card; *Error: …*, *Tunnel down: no network* or *Paused: another VPN is active* after the Action button. An invalid tunnel file keeps what is wrong with it
+
 ---
 
 ## 2.10

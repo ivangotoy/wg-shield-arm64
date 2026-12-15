@@ -52,7 +52,7 @@ Android sees no VPN - no key icon, no `VpnService`, nothing an app can detect or
 - **Steps aside for VPN apps** - connect WireGuard, Proton VPN or v2rayNG and WG Shield pauses itself, until that VPN disconnects
 - **Local stays local** - your Wi-Fi LAN (router, printer, SSH from a laptop) and hotspot devices are reached directly
 - **Private keys stay private** - stored root-only, never shown in the WebUI, the log, the status or the report (the same for AmneziaWG's `HeaderProtectionKey`)
-- **Action button** in the root manager - tunnel on / off without opening anything
+- **Action button** in the root manager - tunnel on / off without opening anything; it and the module's card say in words why the tunnel is not up (*Error: the tunnel file is missing*)
 - **WebUI** - route at a glance, exit address on demand, tunnels, import, kill switch, pause, log, report, help
 
 ---

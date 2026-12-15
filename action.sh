@@ -19,5 +19,8 @@ case "$st" in
     up) printf '%s\n' "Protected: $tn (handshake ${hs}s ago)" ;;
     handshaking) printf '%s\n' "Connecting: $tn - check again in a few seconds" ;;
     off) echo "Off - direct connection" ;;
+    error) printf '%s\n' "Error: $(reason_words "$(val reason)")" ;;
+    down) printf '%s\n' "Tunnel down: $(reason_words "$(val reason)")" ;;
+    paused) printf '%s\n' "Paused: $(reason_words "$(val reason)")" ;;
     *) printf '%s\n' "State: $st $(val reason)" ;;
 esac
