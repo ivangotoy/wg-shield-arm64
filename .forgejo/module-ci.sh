@@ -76,6 +76,37 @@ put_desc() {
     rm -f "$OUT/desc"
     printf '%s\n' "$DESC" > "$OUT/desc"
 }
+# The runner's file-command files (forgejo-runner/act: the files GITHUB_ENV, GITHUB_PATH, GITHUB_OUTPUT,
+# GITHUB_STATE, GITHUB_STEP_SUMMARY and their FORGEJO_ twins name) are created mode 0666 before every step
+# and read back after it: a line the build user wrote there (BASH_ENV=..., LD_PRELOAD=..., a PATH entry)
+# would reach the release step, which holds the token. While the build user runs they are owner-only
+# (root's), and the build step fails if any of them changed. cmd_state: one line per file - device,
+# inode, mode, owner, size and sha256
+CMD_VARS="GITHUB_ENV GITHUB_PATH GITHUB_OUTPUT GITHUB_STATE GITHUB_STEP_SUMMARY FORGEJO_ENV FORGEJO_PATH FORGEJO_OUTPUT FORGEJO_STATE FORGEJO_STEP_SUMMARY"
+cmd_state() {
+    local v f
+    for v in $CMD_VARS; do
+        f="${!v:-}"; [ -n "$f" ] || continue
+        if [ -f "$f" ] && [ ! -L "$f" ]; then printf '%s %s %s\n' "$v" "$(stat -c '%d:%i:%a:%u:%s' -- "$f")" "$(sha "$f")"
+        else printf '%s gone\n' "$v"; fi
+    done
+}
+cmd_lock() {
+    local v f
+    # in a runner (it sets GITHUB_ACTIONS) the files must be there to be locked: a step that lost the
+    # variables would leave them open
+    if [ "${GITHUB_ACTIONS:-}" = true ] || [ "${FORGEJO_ACTIONS:-}" = true ]; then
+        [ -n "${GITHUB_ENV:-}" ] && [ -n "${GITHUB_PATH:-}" ] || die "a runner step without GITHUB_ENV / GITHUB_PATH: the build user could write the runner's files unseen"
+    fi
+    for v in $CMD_VARS; do
+        f="${!v:-}"; [ -n "$f" ] || continue
+        # a folder the build user could write would let it put another file in place
+        [ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] && [ -O "$(dirname "$f")" ] && [ -z "$(find "$(dirname "$f")" -maxdepth 0 -perm /022)" ] ||
+            die "$v ($f) is not a regular file of this user in a folder only it can write"
+        chmod 600 "$f"
+    done
+    CMD_STATE="$(cmd_state)"
+}
 load_conf() {
     UPSTREAM_URL="" UPSTREAM_BRANCH="" ZIP_PREFIX="${REPOSITORY#*/}" VERSION_CODE_FLOOR=0 VERSION_CODE_OFFSET=0
     UPDATE_JSON_PATH=".forgejo/update.json" SYNC_ROOT_PROP="" CHANGELOG_PATH=""
@@ -110,6 +141,7 @@ if [ "$MODE" = build ]; then
     out_dir
     mkdir -p "$WORK/.ci-home"
     chown -R "$BUILD_UID:$BUILD_UID" "$WORK" "$OUT"
+    cmd_lock
     log "building $BASE_SHA as uid $BUILD_UID"
     # The build user gets exactly the variables below. The signing secrets go by environment only,
     # never as argv (an `env -i NAME=value` argv is readable in /proc by other local users): take
@@ -135,6 +167,7 @@ if [ "$MODE" = build ]; then
     ) || build_rc=$?
     # nothing the build user started outlives the build, whether it failed or not
     setpriv --reuid="$BUILD_UID" --regid="$BUILD_UID" --clear-groups kill -9 -1 2>/dev/null || true
+    [ "$(cmd_state)" = "$CMD_STATE" ] || die "the build changed the runner's file-command files (GITHUB_ENV, GITHUB_PATH, ...): the release step must not run"
     [ "${build_rc:-0}" = 0 ] || die "build failed"
     out_dir
     [ -f "$OUT/module.zip" ] || die "build left no $OUT/module.zip"

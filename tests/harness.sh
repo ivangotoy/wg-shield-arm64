@@ -3300,7 +3300,13 @@ if want ci_step; then
 #!/bin/sh
 echo "${0##*/}=$(env | sed -n 's/^\([A-Za-z0-9_]*TOKEN[A-Za-z0-9_]*\)=.*/\1/p' | sort | tr '\n' ,)" >> "$SW_CALLS"
 EOF
-    cp "$SW/bin/git" "$SW/bin/curl"; cp "$SW/bin/git" "$SW/bin/bash"; chmod 755 "$SW/bin/git" "$SW/bin/curl" "$SW/bin/bash"
+    cp "$SW/bin/git" "$SW/bin/curl"; cp "$SW/bin/git" "$SW/bin/bash"
+    # module-ci.sh build locks the runner's file-command files only when it gets their names (and
+    # GITHUB_ACTIONS to fail closed without them): the Build step must hand them on
+    cat >> "$SW/bin/bash" <<'EOF'
+echo "bash-cmd=$(env | sed -n -e 's/^GITHUB_ACTIONS=.*/GITHUB_ACTIONS/p' -e 's/^GITHUB_ENV=.*/GITHUB_ENV/p' -e 's/^GITHUB_PATH=.*/GITHUB_PATH/p' | sort | tr '\n' ,)" >> "$SW_CALLS"
+EOF
+    chmod 755 "$SW/bin/git" "$SW/bin/curl" "$SW/bin/bash"
     SW_GOT=""
     for st in Checkout Build Release; do
         awk -v n="- name: $st" 'index($0, n) { r = 1; next }
@@ -3312,11 +3318,12 @@ EOF
         (cd "$SW" && env -i PATH="$SW/bin:$PATH" SW_CALLS="$SW/calls" ${SW_REL:+RELEASE_TOKEN="$SW_REL"} \
             FORGEJO_TOKEN="$(printf 'fixture-%s' forgejo_token)" GITHUB_TOKEN="$(printf 'fixture-%s' github_token)" \
             ACTIONS_RUNTIME_TOKEN="$(printf 'fixture-%s' runtime_token)" ACTIONS_ID_TOKEN_REQUEST_TOKEN="$(printf 'fixture-%s' id_token)" \
+            GITHUB_ACTIONS=true GITHUB_ENV="$SW/envs.txt" GITHUB_PATH="$SW/pathcmd.txt" \
             SERVER_URL=https://forge.invalid REPOSITORY=example/mod BASE_SHA=0 RUN_NUMBER=7 \
             "$SW_BASH" --noprofile --norc -e -o pipefail "$st.sh") > "$SW/$st.err" 2>&1
         SW_GOT="$SW_GOT$st: rc=$? $(tr '\n' ' ' < "$SW/calls")| "
     done
-    check "release workflow: no child of the Checkout, Build or Release step gets a runner token (FORGEJO_TOKEN, GITHUB_TOKEN, ACTIONS_RUNTIME_TOKEN, ACTIONS_ID_TOKEN_REQUEST_TOKEN); the Release step's curl gets no token, module-ci.sh RELEASE_TOKEN alone" "Checkout: rc=0 git= git= | Build: rc=0 bash= | Release: rc=0 curl= bash=RELEASE_TOKEN, | " "$SW_GOT"
+    check "release workflow: no child of the Checkout, Build or Release step gets a runner token (FORGEJO_TOKEN, GITHUB_TOKEN, ACTIONS_RUNTIME_TOKEN, ACTIONS_ID_TOKEN_REQUEST_TOKEN); the Release step's curl gets no token, module-ci.sh RELEASE_TOKEN alone; module-ci.sh build gets GITHUB_ACTIONS, GITHUB_ENV and GITHUB_PATH" "Checkout: rc=0 git= git= | Build: rc=0 bash= bash-cmd=GITHUB_ACTIONS,GITHUB_ENV,GITHUB_PATH, | Release: rc=0 curl= bash=RELEASE_TOKEN, bash-cmd=GITHUB_ACTIONS,GITHUB_ENV,GITHUB_PATH, | " "$SW_GOT"
 fi
 
 if want ci_release; then
@@ -3350,6 +3357,10 @@ if want ci_release; then
     check "build step, upstream has a commit main does not hold: stopped before build() runs, nothing merged, no zip" "up_new: build_rc=1 refused=1 builds=0 main_at_base=yes zip=no" "$(echo "$out" | grep '^up_new: ')"
     check "build and release, main merged upstream by hand: named after upstream's version, published at the dispatched commit, main gains only the update.json commit" "up_merged: build_rc=0 release_rc=0 released=1.1-ci3 6 target=base main_parent=base desc=1" "$(echo "$out" | grep '^up_merged: ')"
     check "build step: a token or other variable of the caller never reaches the build user, the listed ones do" "build_env: rc=0 token=0 other=0 server_url=1 home=1" "$(echo "$out" | grep '^build_env: ')"
+    check "build step in a runner: build() sees the runner's file-command files owner-only; it wrote BASH_ENV and a PATH entry into them: the step fails after the build" "cmd_files: rc=1 mode_in_build=600 refused=1 builds=1 kills=1" "$(echo "$out" | grep '^cmd_files: ')"
+    check "build step in a runner: build() leaves the runner's file-command files alone: the step passes" "cmd_files_ok: rc=0 mode_in_build=600 refused=0 builds=1 kills=1" "$(echo "$out" | grep '^cmd_files_ok: ')"
+    check "build step in a runner without GITHUB_ENV / GITHUB_PATH: stopped before build() runs" "cmd_files_noenv: rc=1 mode_in_build= refused=1 builds=0 kills=0" "$(echo "$out" | grep '^cmd_files_noenv: ')"
+    check "build step in a runner, the file-command files in a folder others can write: stopped before build() runs" "cmd_files_dir: rc=1 mode_in_build= refused=1 builds=0 kills=0" "$(echo "$out" | grep '^cmd_files_dir: ')"
     check "release, upstream moved during the run (two merge bases): stopped before any forge call" "up_moved_base: build_rc=0 bases=2 release_rc=1 calls=0 refused=1" "$(echo "$out" | grep '^up_moved_base: ')"
     check "release: versionCode above the last one, as always" "vc_ok: rc=0 posts=1 update_json_vc=6 zip_vc=6" "$(echo "$out" | grep '^vc_ok: ')"
     check "release: main's module.prop versionCode lowered below update.json: the last released + 1" "vc_lowered: rc=0 posts=1 update_json_vc=6 zip_vc=6" "$(echo "$out" | grep '^vc_lowered: ')"

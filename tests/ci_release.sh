@@ -55,6 +55,16 @@
 #                 lost: the retry finds the files on main, no second commit
 #   build_env     the build step run with a token and another variable in
 #                 its environment: build() sees neither, the listed ones it does
+#   cmd_files     the build step in a runner (GITHUB_ACTIONS=true) with the runner's
+#                 file-command files (GITHUB_ENV, GITHUB_PATH, ...: mode 0666 as
+#                 forgejo-runner makes them): build() sees them owner-only; it
+#                 appends a BASH_ENV line and a PATH entry (as their owner here,
+#                 so the mode does not stop it): the step fails after the build
+#   cmd_files_ok  the same, build() leaves them alone: the step passes
+#   cmd_files_noenv  a runner step without GITHUB_ENV / GITHUB_PATH: stopped
+#                 before build() runs
+#   cmd_files_dir the files in a folder others can write (another file could be
+#                 put in place): stopped before build() runs
 #   up_moved_base main had merged upstream already (no merge built), upstream
 #                 then merges an older commit of main: two merge bases, the
 #                 release stops before any forge call
@@ -484,6 +494,35 @@ git -C "$B/repo" init -q -b main; git -C "$B/repo" add -A; gu "$B/repo" commit -
 rc=$?
 e="$B/repo/.ci-out/env.txt"
 echo "build_env: rc=$rc token=$(grep -c tok-example "$e") other=$(grep -c other-example "$e") server_url=$(grep -c "^SERVER_URL=$FORGE\$" "$e") home=$(grep -c '^HOME=.*/\.ci-home$' "$e")"
+# cmd_files*: the runner's file-command files in a folder of their own (mode 755, as the runner's is);
+# build() writes the mode of the env file it sees to $OUT/mode
+for mode in cmd_files cmd_files_ok cmd_files_noenv cmd_files_dir; do
+    B="$D/$mode"; A="$B/act/workflow"; mkdir -p "$B/repo/.forgejo" "$A"; chmod 755 "$B/act" "$A"
+    [ "$mode" = cmd_files_dir ] && chmod 777 "$A"
+    cp "$S" "$B/repo/.forgejo/module-ci.sh"
+    for f in envs.txt pathcmd.txt outputcmd.txt statecmd.txt SUMMARY.md; do : > "$A/$f"; chmod 666 "$A/$f"; done
+    # @A@: the files' folder (build() gets no variable from here); @W@: what build() writes into them
+    cat > "$B/repo/.forgejo/module-ci.conf" <<'EOF'
+build() {
+    stat -c %a '@A@/envs.txt' > "$OUT/mode"
+    @W@
+    printf x > "$OUT/module.zip"
+}
+EOF
+    w=":"; [ "$mode" = cmd_files ] && w="echo BASH_ENV=/tmp/example.sh >> '@A@/envs.txt'; echo /tmp/example-bin >> '@A@/pathcmd.txt'"
+    sed -i "s|@W@|$w|; s|@A@|$A|g" "$B/repo/.forgejo/module-ci.conf"
+    printf 'id=demo\n' > "$B/repo/module.prop"
+    git -C "$B/repo" init -q -b main; git -C "$B/repo" add -A; gu "$B/repo" commit -q -m seed
+    : > "$B/setpriv.log"
+    cf=(GITHUB_ENV="$A/envs.txt" GITHUB_PATH="$A/pathcmd.txt" GITHUB_OUTPUT="$A/outputcmd.txt" GITHUB_STATE="$A/statecmd.txt" GITHUB_STEP_SUMMARY="$A/SUMMARY.md"
+        FORGEJO_ENV="$A/envs.txt" FORGEJO_PATH="$A/pathcmd.txt" FORGEJO_OUTPUT="$A/outputcmd.txt" FORGEJO_STATE="$A/statecmd.txt" FORGEJO_STEP_SUMMARY="$A/SUMMARY.md")
+    [ "$mode" = cmd_files_noenv ] && cf=(GITHUB_OUTPUT="$A/outputcmd.txt")
+    ( cd "$B" && env PATH="$D/bin:$PATH" SETPRIV_LOG="$B/setpriv.log" HOME="$D/home" TMPDIR="$D/tmp" GIT_CONFIG_GLOBAL="$D/gitconfig" GIT_CONFIG_NOSYSTEM=1 \
+        GITHUB_ACTIONS=true FORGEJO_ACTIONS=true "${cf[@]}" SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$(git -C "$B/repo" rev-parse HEAD)" \
+        bash "$S" build "$B/repo" > "$B/log" 2>&1 )
+    rc=$?
+    echo "$mode: rc=$rc mode_in_build=$(cat "$B/repo/.ci-out/mode" 2>/dev/null) refused=$(grep -c -e "changed the runner's file-command files" -e 'without GITHUB_ENV / GITHUB_PATH' -e 'in a folder only it can write' "$B/log") builds=$(grep -cxF -e "--reuid=1000 --regid=1000 --clear-groups bash $B/repo/.forgejo/module-ci.sh build-user $B/repo" "$D/setpriv.log") kills=$(grep -cx -e '--reuid=1000 --regid=1000 --clear-groups kill -9 -1' "$B/setpriv.log")"
+done
 
 # up_moved_base: upstream moves between the build step's check and the release
 # step's fetch (it merges an older commit of main, as a merged pull request does)
