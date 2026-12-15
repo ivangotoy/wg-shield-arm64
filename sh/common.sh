@@ -420,7 +420,14 @@ module_desc() {  # keep the manager's description line in sync with the state
     [ -w "$prop" ] || return 0
     case "$ST_STATE" in
         up) d="🟢 Protected · $ST_TUNNEL$( [ "$ST_TYPE" = amneziawg ] && echo ' (AmneziaWG)')" ;;
-        handshaking) if [ "$ST_REASON" = recovering ]; then d="🟡 Recovering ($ST_RECOVER) · $ST_TUNNEL"; else d="🟡 Connecting · $ST_TUNNEL$( [ "$ST_TYPE" = amneziawg ] && echo ' (AmneziaWG)')"; fi ;;
+        handshaking)
+            _dn="$ST_TUNNEL$( [ "$ST_TYPE" = amneziawg ] && echo ' (AmneziaWG)')"
+            case "$ST_REASON" in
+                recovering) d="🟡 Recovering ($ST_RECOVER) · $ST_TUNNEL" ;;
+                no_network) d="🟡 No network yet · $_dn starts when one is up" ;;
+                resolving) d="🟡 Looking up ${ST_EPHOST%:*} · $_dn" ;;
+                *) d="🟡 Connecting · $_dn" ;;
+            esac ;;
         down) if [ "$S_KILLSWITCH" = 1 ]; then d="🔴 Tunnel down · internet blocked (kill switch)"; else d="🔴 Tunnel down · direct connection"; fi ;;
         paused) if [ "$ST_REASON" = user ]; then d="⏸️ Paused · direct connection"; else d="⏸️ Paused · another VPN is active"; fi ;;
         error) if [ "$ST_BLOCK" = 1 ]; then d="⚠️ Error: $(reason_words "$ST_REASON") · internet blocked (kill switch)"; else d="⚠️ Error: $(reason_words "$ST_REASON") · direct connection"; fi ;;

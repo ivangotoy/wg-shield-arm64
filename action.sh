@@ -17,7 +17,12 @@ st=$(val state); tn=$(val tunnel); er=$(val error); hs=$(val handshake_age)
 [ -n "$er" ] && { printf '%s\n' "Error: $er"; exit 0; }
 case "$st" in
     up) printf '%s\n' "Protected: $tn (handshake ${hs}s ago)" ;;
-    handshaking) printf '%s\n' "Connecting: $tn - check again in a few seconds" ;;
+    handshaking)
+        case "$(val reason)" in
+            no_network) printf '%s\n' "Connecting: no network yet - $tn starts when one is up" ;;
+            resolving) h=$(val endpoint_host); printf '%s\n' "Connecting: looking up ${h%:*} for $tn - check again in a few seconds" ;;
+            *) printf '%s\n' "Connecting: $tn - check again in a few seconds" ;;
+        esac ;;
     off) echo "Off - direct connection" ;;
     error) printf '%s\n' "Error: $(reason_words "$(val reason)")" ;;
     down) printf '%s\n' "Tunnel down: $(reason_words "$(val reason)")" ;;

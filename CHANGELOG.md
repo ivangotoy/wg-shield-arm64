@@ -49,6 +49,10 @@ Fixes after 2.10 - by [ivangotoy](https://github.com/ivangotoy) (PR #6).
 
 * **Help: the AmneziaWG error is quoted as the WebUI and the manager show it** - *AmneziaWG tunnel shows an error* quoted *this kernel has no AmneziaWG*, a text the WebUI banner and the module card never show (they say *no AmneziaWG in this kernel*). Help now names that text first and the Action button's message second
 
+### Fork fixes after 2.10.1-ci30
+
+* **The manager's module card and Action button say what a connecting tunnel waits for** - both said only *Connecting* while the phone had no network yet or the server's host name was being looked up, so either looked like a slow handshake. The card now shows *No network yet · NAME starts when one is up* or *Looking up vpn.example.com · NAME*, the Action button *Connecting: no network yet - NAME starts when one is up* or *Connecting: looking up vpn.example.com for NAME - …*, as the WebUI's banner says it
+
 ---
 
 ## 2.10

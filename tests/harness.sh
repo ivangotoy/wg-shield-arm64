@@ -3679,6 +3679,13 @@ if want resolve_nobb; then
     b="$b $(grep -c 'WARN.*host names cannot be looked up: no busybox of the root manager' "$WGS_DATA/logs/wg-shield.log")"
     ctl down >/dev/null
     check "state resolving, each reason logged once, no rule 5001 left, nothing kept after off" "resolving 1 0 1 no" "$b $([ -f "$STATE/resolve.bad" ] && echo yes || echo no)"
+    # the manager's card and the Action button name the lookup in words
+    WGS_BB="$FAKES/bbnone" ctl up wg-RN-1 >/dev/null; WGS_BB="$FAKES/bbnone" ctl status >/dev/null
+    check "resolving: the card names the server's host" "resolving 1" "$(st reason) $(sed -n 's/^description=.*Status: //p' "$MOD/module.prop" | grep -cxF '🟡 Looking up vpn.example.com · wg-RN-1')"
+    ctl down >/dev/null
+    out=$(WGS_BB="$FAKES/bbnone" $TSH "$MOD/action.sh" 2>&1)
+    check "resolving: the Action button names the lookup" "resolving 1" "$(st reason) $(echo "$out" | grep -cxF 'Connecting: looking up vpn.example.com for wg-RN-1 - check again in a few seconds')"
+    ctl down >/dev/null
 fi
 
 if want restart_busy; then
@@ -4253,6 +4260,14 @@ if want action_toggle; then
     out=$($TSH "$MOD/action.sh" 2>&1)
     check "Action, an error: the reason in words" "error endpoint_needs_ipv6 1 0" "$(st state) $(st reason) $(echo "$out" | grep -cxF 'Error: the server address is IPv6 - this network has no IPv6, or IPv6 is off on this phone') $(echo "$out" | grep -c 'endpoint_needs_ipv6')"
     ctl up wg-AC-2 >/dev/null; ctl down >/dev/null
+    # no handshake yet and no network: connecting, it waits for a network
+    rm -f "$STATE/fake_hs"
+    ip rule del pref 31000; ip rule del pref 16000
+    out=$($TSH "$MOD/action.sh" 2>&1)
+    check "Action, connecting with no network: the reason in words, on the card too" "handshaking no_network 1 1" "$(st state) $(st reason) $(echo "$out" | grep -cxF 'Connecting: no network yet - wg-AC-2 starts when one is up') $(sed -n 's/^description=.*Status: //p' "$MOD/module.prop" | grep -cxF '🟡 No network yet · wg-AC-2 starts when one is up')"
+    ip rule add pref 16000 fwmark 0x10064/0x1ffff iif lo lookup 1028
+    ip rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1028
+    ctl down >/dev/null
     # the last handshake long ago and no network: down (recovery waits for a network)
     echo $(( $(date +%s) - 1000 )) > "$STATE/fake_hs"
     ip rule del pref 31000; ip rule del pref 16000
