@@ -299,12 +299,13 @@ test_moved() {
     test_running && return 0
     _test_move "$1" "$2"
 }
+# names compared as text (""): awk takes 01 and 1, or 1e2 and 100, as the same number
 _test_move() {
     [ -n "$2" ] && [ -f "$TEST_FILE" ] || return 0
-    awk -F'|' -v n="$1" -v a="$2" 'NF >= 6 && $1 != a { m = split($6, x, ","); for (i = 1; i <= m; i++) if (x[i] == n) f = 1 } END { exit !f }' "$TEST_FILE" || return 0
+    awk -F'|' -v n="$1" -v a="$2" 'NF >= 6 && $1 != a { m = split($6, x, ","); for (i = 1; i <= m; i++) if ((x[i] "") == (n "")) f = 1 } END { exit !f }' "$TEST_FILE" || return 0
     awk -F'|' -v n="$1" -v a="$2" 'BEGIN { OFS = "|" }
         NF >= 6 && $1 != a { m = split($6, x, ","); k = ""
-            for (i = 1; i <= m; i++) if (x[i] != n) k = k (k == "" ? "" : ",") x[i]
+            for (i = 1; i <= m; i++) if ((x[i] "") != (n "")) k = k (k == "" ? "" : ",") x[i]
             if (k == "") next
             $6 = k }
         { print }' "$TEST_FILE" > "$TEST_FILE.tmp.$$" && chmod 600 "$TEST_FILE.tmp.$$" && mv -f "$TEST_FILE.tmp.$$" "$TEST_FILE"
@@ -322,7 +323,7 @@ test_rows() {
 test_rank() {
     [ -f "$TEST_FILE" ] || { echo 50000; return; }
     awk -F'|' -v n="$1" '
-        NF >= 6 { m = split($6, x, ","); for (i = 1; i <= m; i++) if (x[i] == n) {
+        NF >= 6 { m = split($6, x, ","); for (i = 1; i <= m; i++) if ((x[i] "") == (n "")) {
             if (($4 == "ok" || $4 == "active") && $3 != "") r = $3 + 0; else r = 90000 } }
         END { print (r == "" ? 50000 : r) }' "$TEST_FILE"
 }

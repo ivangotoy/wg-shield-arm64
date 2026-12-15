@@ -3735,6 +3735,12 @@ if want speed_moved; then
     conf "$WGS_DL/wg-SV-2.conf" 203.0.113.198:51820
     ctl import wg-SV-2.conf >/dev/null
     check "the moved tunnel untested, the other keeps the result, also imported again on its server; both moved: no line left" "1 1 50000 90000 1 0" "$b $(grep -c . "$WGS_DATA/speedtest")"
+    # names that look like numbers are other tunnels: 100 is not 1e2, 1 is not 01
+    printf '%s\n' "203.0.113.199|5|80|ok|$(date +%s)|1e2" "203.0.113.200|5|30|ok|$(date +%s)|01,wg-SV-3" > "$WGS_DATA/speedtest"
+    b="$(rank 100) $(rank 1) $(rank 1e2) $(rank 01)"
+    conf "$WGS_DL/1.conf" 203.0.113.201:51820
+    ctl import 1.conf >/dev/null
+    check "number-like names: 100 and 1 untested, 1e2 and 01 their own; tunnel 1 moved: 01 keeps its result" "50000 50000 80 30 01,wg-SV-3" "$b $(sed -n 's/^203\.0\.113\.200|.*|//p' "$WGS_DATA/speedtest")"
 fi
 
 if want speed_reimport; then
