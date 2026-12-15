@@ -418,6 +418,13 @@
     </div>
 
     <div class="section">
+      <div class="section-title"><span class="s-accent"></span>Trusted Wi-Fi<span class="s-note" id="tw-note"></span></div>
+      <div id="tw-list"></div>
+      <div class="inrow"><input id="tw-name" maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Wi-Fi name, exactly as Android shows it"><button class="btn-s clip" onclick="addTrusted(this)">Add</button></div>
+      <div class="note">On a Wi-Fi with one of these names the tunnel turns itself off - your normal connection, no kill switch - and comes back on every other network. The name must match exactly (capitals, spaces). Android 12 and newer. Any access point can use the same name, so add only names you would also trust under a stranger's access point. Your pause and Off come first.</div>
+    </div>
+
+    <div class="section">
       <div class="section-title"><span class="s-accent"></span>Maintenance</div>
       <div class="actions" style="grid-template-columns:1fr 1fr">
         <button class="btn-s clip" onclick="doCheck()">Check now</button>
@@ -591,12 +598,12 @@ const num = v => { const n = parseInt(v, 10); return isNaN(n) ? 0 : n; };
 function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); }
 function q(s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; }   // shell single-quote
 function parseKV(text) {
-  const out = { t: [], file: [], s: [] };
+  const out = { t: [], file: [], s: [], tw: [] };
   (text || '').split('\n').forEach(line => {
     const i = line.indexOf('=');
     if (i <= 0) return;
     const k = line.slice(0, i).trim(), v = line.slice(i + 1).trim();
-    if (k === 't' || k === 'file' || k === 's') out[k].push(v); else out[k] = v;
+    if (k === 't' || k === 'file' || k === 's' || k === 'tw') out[k].push(v); else out[k] = v;
   });
   return out;
 }
@@ -982,6 +989,40 @@ function renderSettings(st) {
   $('resume-row').classList.toggle('hidden', !paused);
   $('pause-note').textContent = paused ? fmtDur(st.pause_left) + ' left' : (st.active ? '' : 'tunnel is off');
   $('pause-note').className = 's-note ' + (paused ? 'v a' : '');
+  renderTrusted(st);
+}
+// trusted Wi-Fi names: poll gives each as hex of its bytes (tw=), any byte
+// without quoting; shown as UTF-8 text, a name that is none as its hex
+let TRUSTED = [], _twSig = null;
+function hexText(h) {
+  if (!/^(?:[0-9a-f]{2})+$/.test(h)) return null;
+  try { return decodeURIComponent(h.replace(/../g, '%$&')); } catch (e) { return null; }
+}
+function renderTrusted(st) {
+  const tw = st.tw || [], sig = tw.join(',');
+  $('tw-note').textContent = tw.length ? (st.state === 'paused' && st.reason === 'trusted_wifi' ? 'on ' + (st.trusted_wifi || '') : tw.length + (tw.length === 1 ? ' name' : ' names')) : 'none';
+  $('tw-note').className = 's-note ' + (st.state === 'paused' && st.reason === 'trusted_wifi' ? 'v a' : '');
+  if (sig === _twSig) return;
+  _twSig = sig;
+  TRUSTED = tw.map(h => { const t = hexText(h); return t == null ? h : t; });
+  $('tw-list').innerHTML = TRUSTED.map((n, i) => `<div class="row"><div class="rn"><b>${esc(n).replace(/\n/g, '<br>')}</b></div><button class="x-btn" title="Remove" data-i="${i}" onclick="delTrusted(this, +this.dataset.i)">✕</button></div>`).join('');
+}
+async function addTrusted(b) {
+  const name = $('tw-name').value;
+  if (!name) { toast('Type the Wi-Fi name first', 'err'); return; }
+  try {
+    const r = parseKV(await ctl('trust add ' + q(name)));
+    if (r.ok === '1') { $('tw-name').value = ''; toast(name + ': trusted' + (r.reason === 'trusted_wifi' ? ' - the phone is on it, the tunnel is off' : ''), 'ok'); }
+    else toast(r.error || 'Not saved', 'err');
+  } finally { _twSig = null; await poll(); }
+}
+async function delTrusted(b, i) {
+  const name = TRUSTED[i];
+  if (name == null || !armed(b, 'Remove?')) return;
+  try {
+    const r = parseKV(await ctl('trust del ' + q(name)));
+    toast(r.ok === '1' ? name + ': no longer trusted' : (r.error || 'Not removed'), r.ok === '1' ? 'ok' : 'err');
+  } finally { _twSig = null; await poll(); }
 }
 
 function render(st) {

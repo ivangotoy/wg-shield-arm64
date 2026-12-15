@@ -205,6 +205,41 @@ process.on('exit', () => { if (!asyncDone) { console.log('  FAIL the openExt che
   ctx.document = { getElementById: id => sEls[id] || (sEls[id] = { classList: { contains: () => false, toggle: () => {} }, checked: null, value: '', textContent: '', className: '' }), querySelectorAll: () => [], activeElement: null };
   const gp = s => { vm.runInContext('renderSettings', ctx)(s); return sEls['cb-gp'].checked; };
   check('settings: Google Pay box on without a gpay key, on with gpay=1, off with gpay=0', [gp({}), gp({ gpay: '1' }), gp({ gpay: '0' })].join() === 'true,true,false');
+  // Settings: trusted Wi-Fi - poll gives each name as the hex of its bytes
+  // (tw=); the list shows them as text, escaped; Add and Remove hand ctl the
+  // exact name as one shell word (sh reads it back the same)
+  {
+    const cp = require('child_process');
+    const hex = s => Buffer.from(s, 'utf8').toString('hex');
+    const shWord = w => { try { return cp.execFileSync('sh', ['-c', 'set -- ' + w + '; printf %s "$1"'], { stdio: ['ignore', 'pipe', 'ignore'] }).toString(); } catch (e) { return null; } };
+    const names = [`a'b"c$d\`e;f g`, 'Café ☕ <b>&', 'two\nlines', 'k=v'];
+    const kv = vm.runInContext('parseKV', ctx)('ok=1\n' + names.map(n => 'tw=' + hex(n)).join('\n') + '\n');
+    check('trusted Wi-Fi: poll\'s tw= lines all kept', kv.tw.length === names.length);
+    vm.runInContext('typeof _twSig === "undefined" || (_twSig = null)', ctx);
+    vm.runInContext('renderSettings', ctx)({ ...kv, state: 'up' });
+    const list = (sEls['tw-list'] || {}).innerHTML || '';
+    check('trusted Wi-Fi list: each name as text, escaped, a newline as a line break', list.includes('a&#39;b&quot;c$d`e;f g') && list.includes('Café ☕ &lt;b&gt;&amp;') && list.includes('two<br>lines') && list.includes('k=v') && !list.includes('<b>&'));
+    check('trusted Wi-Fi list: the remove buttons carry only an index (data-i), no name in handler code', [...list.matchAll(/data-i="([^"]*)" onclick="([^"]*)"/g)].map(m => m[1] + ' ' + m[2]).join('|') === names.map((n, i) => `${i} delTrusted(this, +this.dataset.i)`).join('|'));
+    const fn = n => vm.runInContext(`typeof ${n} === 'function' ? ${n} : async () => {}`, ctx);
+    const ctlW = ctx.ctl, pollW = ctx.poll, ctW = ctx.clearTimeout, calls = [];
+    ctx.clearTimeout = () => {};
+    ctx.ctl = async a => { calls.push(a); return 'ok=1\n'; }; ctx.poll = async () => {};
+    for (const n of names) {
+      calls.length = 0; ctx.document.getElementById('tw-name').value = n;
+      await fn('addTrusted')({});
+      check(`trusted Wi-Fi Add ${JSON.stringify(n)}: ctl trust add gets it as one word, whole`, calls.length === 1 && calls[0].startsWith('trust add ') && shWord(calls[0].slice(10)) === n);
+    }
+    const b = { c: new Set(), textContent: '✕' };
+    b.classList = { contains: x => b.c.has(x), add: x => b.c.add(x), remove: x => b.c.delete(x) };
+    for (let i = 0; i < names.length; i++) {
+      calls.length = 0;
+      await fn('delTrusted')(b, i);
+      const first = calls.length;
+      await fn('delTrusted')(b, i);
+      check(`trusted Wi-Fi Remove ${JSON.stringify(names[i])}: asks first, then ctl trust del gets it whole`, first === 0 && calls.length === 1 && calls[0].startsWith('trust del ') && shWord(calls[0].slice(10)) === names[i]);
+    }
+    ctx.ctl = ctlW; ctx.poll = pollW; ctx.clearTimeout = ctW;
+  }
   // the banner (an error's reason, a recovery step) and the toast show a long
   // message whole: every style rule of theirs wraps, none cuts it to one line
   const css = html.slice(html.indexOf('<style>'), html.indexOf('</style>'));
