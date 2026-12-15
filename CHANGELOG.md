@@ -56,6 +56,14 @@ Fixes after 2.10 - by [ivangotoy](https://github.com/ivangotoy) (PR #6).
 * **Trusted Wi-Fi: the tunnel turns itself off on Wi-Fi networks you name** (`ctl.sh trust add|del <name>`, `ctl.sh trust list`) - on the default network's Wi-Fi with that exact name the state is *paused* with the new reason *trusted_wifi* (status key `trusted_wifi=`): direct connection, no kill switch, none of the module's rules or routes left. Any other network brings the tunnel back through the watchdog's usual network-change path. The name comes from `cmd wifi status` (Android 12 and newer); an unknown name, another default network or no answer within 3 s keeps the tunnel on. The card, the Action button and the WebUI banner say *Off on trusted Wi-Fi NAME*; the report shows only how many names there are. Off until a name is added
 * **WebUI: Settings → Trusted Wi-Fi** - the names are listed (any text, escaped), *Add* takes a typed name and *✕* removes one (tap twice); the name goes to `ctl.sh trust` quoted as one word, so quotes, `$`, backquotes, `;` and spaces in a Wi-Fi name stay part of it. `ctl.sh poll` gives the names as `tw=<hex of the bytes>`
 
+### Fork fixes after 2.10.1-ci31
+
+* **Trusted Wi-Fi counts at once after a reboot** - the cache of a "not trusted" answer kept the uptime it was made at; after a reboot that time lay ahead, so on a trusted Wi-Fi the tunnel stayed on until the uptime passed it. Boot now drops the cache with the other runtime state
+* **Trusted Wi-Fi: a name that is no UTF-8 reaches the WebUI as its hex alone** - with GNU sed in a UTF-8 locale the WebUI's list got the hex followed by the name's raw bytes
+* **Backup: opening the Tunnels tab during a backup no longer breaks it**, and **deleting the backup during one no longer gets undone** - backup info cleaned up the backup's half-written temp zip (the backup then failed with *did not check out*), and a delete ran without the lock, so the backup's last step put the zip back. Backup info cleans up only when no backup runs; delete waits for a running backup and answers *busy*
+* **Speed test: tunnel names that look like numbers are kept apart** - the auto-switch order gave tunnel *100* the result of tunnel *1e2* and tunnel *1* that of *01*, and importing tunnel *1* on another server dropped *01* from its result
+* README and Help: the files tables list `trusted_wifi`
+
 ---
 
 ## 2.10
