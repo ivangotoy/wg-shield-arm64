@@ -4410,6 +4410,11 @@ if want trust_wifi; then
     # a name that is no UTF-8 is printed as its bytes in hex, without quotes: a typed name that looks the same never matches
     ctl trust add 'fffe' >/dev/null; wifi_st wlan0 'fffe'; tw_miss "a no-UTF-8 name (fffe) against the typed name fffe"
     ctl trust del 'fffe' >/dev/null
+    # the bytes ff fe themselves (a name that is no UTF-8): poll's tw= is the hex
+    # alone, also where sed reads text as UTF-8 (GNU sed, a UTF-8 locale)
+    ctl trust add "$(printf '\377\376')" >/dev/null
+    check "a no-UTF-8 name: poll gives tw=fffe, nothing after it" "1 1" "$(LC_ALL=C.UTF-8 ctl poll | grep -ac '^tw=fffe') $(LC_ALL=C.UTF-8 ctl poll | grep -acx 'tw=fffe')"
+    ctl trust del "$(printf '\377\376')" >/dev/null
     rm -f "$STATE/wifi_no"; WGS_CMD="$RUN/no-cmd" ctl status >/dev/null
     check "not trusted: cmd missing" "up wgs0" "$(st state) $(route_of)"
     # a cmd that hangs: stopped after WGS_WIFI_WAIT s, the tunnel stays on

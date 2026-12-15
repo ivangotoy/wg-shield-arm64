@@ -537,7 +537,9 @@ case "$cmd" in
         t=$(cat "$STATE/tick" 2>/dev/null); [ -n "$t" ] && echo "tick_age=$(( $(epoch_now) - t ))"
         tun_rows
         # the trusted Wi-Fi names as hex (any byte, no quoting): the WebUI's list
-        [ ! -f "$TRUSTED" ] || sed -n 's/^\([0-9a-f][0-9a-f]*\) .*/tw=\1/p' "$TRUSTED"
+        # bytes, not text: in a UTF-8 locale GNU sed's .* stops at a name's
+        # byte that is no UTF-8 and leaves the rest of the line after tw=
+        [ ! -f "$TRUSTED" ] || LC_ALL=C sed -n 's/^\([0-9a-f][0-9a-f]*\) .*/tw=\1/p' "$TRUSTED"
         # the backup zip's time and size: the WebUI reloads its Backup card when they change
         printf '%s\n' "backup_sig=$(stat -c '%Y %s' "$BKZIP" 2>/dev/null)"
         echo "awg_kernel=$(awg_kernel_ver)"
