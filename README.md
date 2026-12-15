@@ -200,6 +200,7 @@ internet
 | `  tunnels/` | Imported tunnels with their keys, root only (`0600`) |
 | `  favorites` | Favorite tunnel names, one per line |
 | `  speedtest` | Last speed test result per server address (the auto-switch order uses it) |
+| `  trusted_wifi` | Trusted Wi-Fi names (Settings): a line each, the name's bytes in hex then the name; root only (`0600`), not in the backup, gone when the list is empty |
 | `  logs/wg-shield.log` | Log |
 | `  state/` | Runtime state; boot removes the last run's keys and leftovers, caches such as the tunnel list stay; `status` is read by the sibling modules |
 | `/storage/emulated/0/wg-shield/wg-shield-backup.zip` | The backup (WebUI **Backup**): one `.conf` per tunnel, `favorites.txt`, `backup-info.txt`. Kept when the module is removed. Holds private keys, like an export in Download |
