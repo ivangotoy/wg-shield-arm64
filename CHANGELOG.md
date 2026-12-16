@@ -68,6 +68,11 @@ Fixes after 2.10 - by [ivangotoy](https://github.com/ivangotoy) (PR #6).
 
 * **The manager's module card says when a pause ends** - *Paused until 14:35 · direct connection*, and *Paused until tomorrow 14:35* when it ends after midnight. The time is worked out once when the pause starts, so the card is not rewritten at every check; before the phone's clock is set it shows no time, as before
 
+### Fork fixes after 2.10.1-ci33
+
+* **The module card's pause end is the time alone** - *Paused until 02:00 · direct connection* also for a pause that ends after midnight; the word *tomorrow* stayed on the card after midnight had passed
+* **The manager's update dialog shows only this release's notes** - `update.json` names `RELEASE_NOTES.md`, which each release writes with its own section of this changelog, instead of the whole changelog
+
 ---
 
 ## 2.10
