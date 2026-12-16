@@ -3787,6 +3787,11 @@ if want speed_moved; then
     conf "$WGS_DL/1.conf" 203.0.113.201:51820
     ctl import 1.conf >/dev/null
     check "number-like names: 100 and 1 untested, 1e2 and 01 their own; tunnel 1 moved: 01 keeps its result" "50000 50000 80 30 01,wg-SV-3" "$b $(sed -n 's/^203\.0\.113\.200|.*|//p' "$WGS_DATA/speedtest")"
+    # a line that names 1 and 01 both: tunnel 1 moved takes only 1 off it
+    printf '%s\n' "203.0.113.202|5|40|ok|$(date +%s)|01,1,wg-SV-3" >> "$WGS_DATA/speedtest"
+    conf "$WGS_DL/1.conf" 203.0.113.203:51820
+    ctl import 1.conf >/dev/null
+    check "tunnel 1 moved again: a line naming 01 and 1 keeps 01, the other line keeps 01 too" "01,wg-SV-3 01,wg-SV-3" "$(sed -n 's/^203\.0\.113\.202|.*|//p' "$WGS_DATA/speedtest") $(sed -n 's/^203\.0\.113\.200|.*|//p' "$WGS_DATA/speedtest")"
 fi
 
 if want speed_reimport; then
