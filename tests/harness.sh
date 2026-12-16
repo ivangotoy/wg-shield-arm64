@@ -528,7 +528,7 @@ if want pause; then
     check "paused" paused "$(st state)"
     check "paused = direct" wlan0 "$(route_of)"
     d=$(desc)
-    case "$d" in "⏸️ Paused until $b · direct connection"|"⏸️ Paused until $a · direct connection"|"⏸️ Paused until tomorrow $b · direct connection"|"⏸️ Paused until tomorrow $a · direct connection") d=ok ;; esac
+    case "$d" in "⏸️ Paused until $b · direct connection"|"⏸️ Paused until $a · direct connection") d=ok ;; esac
     check "the card says when the pause ends (the clock now + 5 min)" ok "$d"
     ctl resume >/dev/null
     check "resumed" up "$(st state)"
@@ -554,9 +554,11 @@ EOF
     pctl "08 09 59" "" pause 60 >/dev/null
     check "paused again while paused (at 08:09:59 for 1 h): the new end, until 09:09" "⏸️ Paused until 09:09 · direct connection" "$(desc)"
     pctl "20 00 00" "" pause 600 >/dev/null
-    check "paused at 20:00 for 10 h: until tomorrow 06:00" "⏸️ Paused until tomorrow 06:00 · direct connection" "$(desc)"
+    check "paused at 20:00 for 10 h: until 06:00, the time alone" "⏸️ Paused until 06:00 · direct connection" "$(desc)"
     pctl "23 59 30" "" pause 1 >/dev/null
-    check "paused at 23:59:30 for 1 min: until tomorrow 00:00" "⏸️ Paused until tomorrow 00:00 · direct connection" "$(desc)"
+    check "paused at 23:59:30 for 1 min: until 00:00" "⏸️ Paused until 00:00 · direct connection" "$(desc)"
+    pctl "23 55 00" "" pause 5 >/dev/null
+    check "paused at 23:55:00 for 5 min: ends at midnight exactly, until 00:00" "⏸️ Paused until 00:00 · direct connection" "$(desc)"
     pctl "14 30 00" 1970 pause 5 >/dev/null
     check "paused before the clock is set: no time, no end file" "paused no ⏸️ Paused · direct connection" "$(st state) $([ -e "$STATE/pause_end" ] && echo yes || echo no) $(desc)"
     pctl "14 30 00" "" pause 5 >/dev/null

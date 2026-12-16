@@ -392,8 +392,8 @@ case "$cmd" in
         echo $(( $(mono_now) + m * 60 )) > "$STATE/pause_until"
         # when it ends on the wall clock, for the manager's card (module_desc):
         # worked out once here, so the card is not rewritten at every tick.
-        # "HH:MM", "tomorrow HH:MM" past midnight; none while the clock is not
-        # set yet (early boot)
+        # "HH:MM" (a pause is at most 24 h, so the time alone is clear); none
+        # while the clock is not set yet (early boot)
         rm -f "$STATE/pause_end"
         t=$(date '+%H %M %S' 2>/dev/null)
         case "$t" in
@@ -403,7 +403,6 @@ case "$cmd" in
                     # without leading zeros: 08 / 09 are octal errors
                     e=$(( ${h#0} * 3600 + ${t#0} * 60 + ${s#0} + m * 60 ))
                     pe=$(printf '%02d:%02d' $(( e % 86400 / 3600 )) $(( e % 3600 / 60 )))
-                    [ "$e" -lt 86400 ] || pe="tomorrow $pe"
                     echo "$pe" > "$STATE/pause_end"
                 fi ;;
         esac
