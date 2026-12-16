@@ -402,8 +402,9 @@ layout_migrate() {
 # a status reason= in words, for the manager's description line and Action
 # button. The error reasons have the WebUI's words (webroot/index.html REASON,
 # the same tokens), then the down reasons (the route picture's words) and the
-# paused one Action can meet (it clears a pause by you); invalid_tunnel keeps
-# what is wrong, and a token without words stays as it is
+# paused ones Action can meet (android_vpn, trusted_wifi: Action on a pause by
+# you runs ctl down, which clears it, so user has no words here); invalid_tunnel
+# keeps what is wrong, and a token without words stays as it is
 reason_words() {
     case "$1" in
         no_kernel_wireguard) printf '%s\n' 'this kernel has no WireGuard' ;;
