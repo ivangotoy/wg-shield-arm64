@@ -27,6 +27,11 @@
 #                                   version, not after this file's last release)
 #   CHANGELOG_PATH                  changelog file in the tree ("" = none); its section headed
 #                                   "... after <last released version>" goes into the release body
+#   RELEASE_NOTES_PATH              file in main ("" = none) the update.json commit writes that
+#                                   section to; update.json's changelog then names that file on
+#                                   main (the manager's update dialog shows only this release's
+#                                   notes). Unset, or no such section: the whole CHANGELOG_PATH
+#                                   at the released commit, as before
 #   build()                         runs in the tree, leaves the module zip at "$OUT/module.zip"
 #   prebuilt()                      instead of build: puts an upstream release zip at
 #                                   "$OUT/module.zip" and a one-line source note in "$OUT/upstream-desc"
@@ -109,7 +114,7 @@ cmd_lock() {
 }
 load_conf() {
     UPSTREAM_URL="" UPSTREAM_BRANCH="" ZIP_PREFIX="${REPOSITORY#*/}" VERSION_CODE_FLOOR=0 VERSION_CODE_OFFSET=0
-    UPDATE_JSON_PATH=".forgejo/update.json" SYNC_ROOT_PROP="" CHANGELOG_PATH=""
+    UPDATE_JSON_PATH=".forgejo/update.json" SYNC_ROOT_PROP="" CHANGELOG_PATH="" RELEASE_NOTES_PATH=""
     . "$1"
 }
 
@@ -315,7 +320,8 @@ fi
 TAG="$(printf '%s' "$VERSION" | sed -E 's/[^A-Za-z0-9._-]+/-/g; s/-+/-/g; s/^-//; s/-$//')"
 case "$TAG" in v*) ;; *) TAG="v$TAG" ;; esac
 ZIP_NAME="$ZIP_PREFIX-$TAG.zip"
-UPDATE_URL="$SERVER_URL/$REPOSITORY/raw/branch/main/$UPDATE_JSON_PATH"
+MAIN_RAW="$SERVER_URL/$REPOSITORY/raw/branch/main"
+UPDATE_URL="$MAIN_RAW/$UPDATE_JSON_PATH"
 ZIP_URL="$SERVER_URL/$REPOSITORY/releases/download/$TAG/$ZIP_NAME"
 CHANGELOG_URL=""
 if [ -n "$CHANGELOG_PATH" ] && git cat-file -e "$SRC_SHA:$CHANGELOG_PATH" 2>/dev/null; then
@@ -410,6 +416,11 @@ BODY="$(printf 'Built by module-release #%s from %s (%s).\nversionCode %s\nsha25
 # this release's changelog section after a blank line (last_vc reads only the lines above it)
 NOTES="$(notes)" || NOTES=""
 [ -z "$NOTES" ] || BODY="$BODY"$'\n\n'"$NOTES"
+# the update dialog shows this section alone: the file the update.json commit writes, named on
+# main (a commit cannot name its own sha; a redo below then needs no other URL)
+if [ -n "$RELEASE_NOTES_PATH" ] && [ -n "$NOTES" ]; then
+    CHANGELOG_URL="$MAIN_RAW/$RELEASE_NOTES_PATH"
+fi
 REQ="$(python3 -I -c 'import json,sys;print(json.dumps({"tag_name":sys.argv[1],"target_commitish":"main","name":sys.argv[2],"body":sys.argv[3],"draft":True}))' "$TAG" "$ZIP_PREFIX $VERSION" "$BODY")"
 POST_SENT=1
 RELEASE_ID="$(api POST /releases -H 'Content-Type: application/json' -d "$REQ" | jget id)"
@@ -431,10 +442,11 @@ for i in 1 2 3 4 5; do curl -fsSL --connect-timeout 30 --max-time 600 -o "$REL/a
 [ "$(sha "$REL/anon.zip")" = "$ZIP_SHA" ] || die "anonymous download of $ZIP_URL differs"
 log "published $TAG"
 
-# update.json (and the fork-owned module.prop) in main. main can move between the fetch and the
-# push (a push to main while the release ran): the push is then refused, so fetch again and redo
-# the commit on the new tip, a bounded number of times. A retry that finds these files already on
-# main (an earlier push whose reply was lost) stops there.
+# update.json (and the fork-owned module.prop, the release notes file) in main. main can move
+# between the fetch and the push (a push to main while the release ran): the push is then
+# refused, so fetch again and redo the commit on the new tip, a bounded number of times. A
+# retry that finds these files already on main (an earlier push whose reply was lost) stops
+# there.
 pushed=0
 for attempt in 1 2 3 4 5; do
     git_auth fetch -q origin main
@@ -447,6 +459,11 @@ with open(path, "w") as f:
     f.write(json.dumps({"version": version, "versionCode": int(vc), "zipUrl": zip_url, "changelog": changelog}, indent=2) + "\n")
 PY
     git add -- "$UPDATE_JSON_PATH"
+    if [ -n "$RELEASE_NOTES_PATH" ] && [ -n "$NOTES" ]; then
+        mkdir -p "$(dirname "$RELEASE_NOTES_PATH")"
+        printf '%s\n' "$NOTES" > "$RELEASE_NOTES_PATH"
+        git add -- "$RELEASE_NOTES_PATH"
+    fi
     if declare -F release_files >/dev/null; then
         RELEASE_FILES="" ZIP_SIZE="$(stat -c %s "$ZIP")"
         release_files

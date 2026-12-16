@@ -473,13 +473,18 @@ done
 # push_race / push_lost: main merged upstream by hand (as up_merged); the git stub lands a foreign
 # commit on main before the first push of update.json (push_race), or loses the first push's reply
 # (push_lost). Every commit on main since the dispatched one, newest first, by its subject
+# Both with RELEASE_NOTES_PATH (and a CHANGELOG.md section after 1.0-ci2): the redo writes the notes
+# file again on the new tip, the commit on main holds it next to update.json
 for mode in push_race push_lost; do
-    R="$D/$mode"; mkdir -p "$R/fake"; rs_repos "$R"; rs_merge "$R"
+    R="$D/$mode"; mkdir -p "$R/fake"; rs_repos "$R"
+    printf '%s\n' CHANGELOG_PATH=CHANGELOG.md RELEASE_NOTES_PATH=RELEASE_NOTES.md >> "$R/repo/.forgejo/module-ci.conf"
+    printf '%s\n' '# Changelog' '' '### Fork fixes after 1.0-ci2' '' '* a fix' > "$R/repo/CHANGELOG.md"
+    gu "$R/repo" add -A; gu "$R/repo" commit -q -m 'changelog'; rs_merge "$R"
     rs_build "$R"; brc=$?
     RS_MODE=$mode rs_release "$R"; rrc=$?
     uj=$(git --git-dir="$R/forge.git" show main:update.json | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d.get("version"), d.get("versionCode"))')
     subj=$(git --git-dir="$R/forge.git" log --format=%s "$RS_BASE..main" | tr '\n' '|' | sed 's/|$//')
-    echo "$mode: build_rc=$brc release_rc=$rrc released=$uj pushes=$(grep -c '^git push ' "$R/fake/auth") main=$subj foreign_kept=$([ -s "$R/fake/foreign.sha" ] && git --git-dir="$R/forge.git" merge-base --is-ancestor "$(cat "$R/fake/foreign.sha")" main && echo yes || echo no) module_prop=$(git --git-dir="$R/forge.git" show main:module.prop | grep -E '^(version|versionCode)=' | tr '\n' ' ' | sed 's/ $//')"
+    echo "$mode: build_rc=$brc release_rc=$rrc released=$uj pushes=$(grep -c '^git push ' "$R/fake/auth") main=$subj foreign_kept=$([ -s "$R/fake/foreign.sha" ] && git --git-dir="$R/forge.git" merge-base --is-ancestor "$(cat "$R/fake/foreign.sha")" main && echo yes || echo no) module_prop=$(git --git-dir="$R/forge.git" show main:module.prop | grep -E '^(version|versionCode)=' | tr '\n' ' ' | sed 's/ $//') notes=$([ "$(git --git-dir="$R/forge.git" show main:RELEASE_NOTES.md 2>/dev/null)" = "$(printf '%s\n' '### Fork fixes after 1.0-ci2' '' '* a fix')" ] && echo section || echo no) changelog=$(git --git-dir="$R/forge.git" show main:update.json | python3 -I -c 'import json, sys; print(json.load(sys.stdin).get("changelog"))' | sed "s|^$FORGE/o/r/||") files=$(git --git-dir="$R/forge.git" diff-tree --no-commit-id --name-only -r main | tr '\n' ',' | sed 's/,$//')"
 done
 # build_env: the build user's environment holds only the listed variables:
 # a forge token or any other variable of the caller never reaches build()
@@ -567,15 +572,27 @@ echo "up_moved_base: build_rc=$brc bases=$(git -C "$R/repo" merge-base --all FET
 #   notes_big     the section holds 25000 non-ASCII characters (150000 JSON-escaped,
 #                 over Linux's 128 KiB for one argument): published, the section cut
 #                 at 60000 escaped characters
-for mode in vc_ok vc_lowered vc_published vc_nojson vc_nokey vc_badjson vc_badvc vc_listfail vc_notes notes_ok notes_none notes_real notes_big; do
+#   notes_file    as notes_ok with RELEASE_NOTES_PATH=RELEASE_NOTES.md, main's
+#                 RELEASE_NOTES.md holding an older text: the update.json commit
+#                 writes the section to it, update.json's changelog names it on main
+#   notes_file_new  the same, no RELEASE_NOTES.md on main yet: the commit adds it
+#   notes_file_none as notes_none with RELEASE_NOTES_PATH: no section, so the whole
+#                 CHANGELOG.md at the released commit as before, the older file left
+# A notes_* scenario also prints a "<scenario>_feed:" line: what update.json's
+# changelog names (commit = CHANGELOG.md at the released commit, notes =
+# RELEASE_NOTES.md on main), what main's RELEASE_NOTES.md holds (section = the
+# body's section, old = the older text, none), the commits and files main gained
+for mode in vc_ok vc_lowered vc_published vc_nojson vc_nokey vc_badjson vc_badvc vc_listfail vc_notes notes_ok notes_none notes_real notes_big notes_file notes_file_new notes_file_none; do
     [ "$mode" = notes_real ] && [ -z "$TREE" ] && continue
     R="$D/$mode"; mkdir -p "$R/seed/.forgejo" "$R/work/.ci-out" "$R/fake"
     printf '%s\n' ZIP_PREFIX=demo VERSION_CODE_FLOOR=1 VERSION_CODE_OFFSET=1 UPDATE_JSON_PATH=update.json SYNC_ROOT_PROP=module.prop CHANGELOG_PATH=CHANGELOG.md 'build() { :; }' > "$R/seed/.forgejo/module-ci.conf"
+    case "$mode" in notes_file*) echo RELEASE_NOTES_PATH=RELEASE_NOTES.md >> "$R/seed/.forgejo/module-ci.conf" ;; esac
+    case "$mode" in notes_file|notes_file_none) printf '%s\n' 'old notes' > "$R/seed/RELEASE_NOTES.md" ;; esac
     nv=1.0-ci4
     # shellcheck disable=SC2016 # the changelog text as written: $HOME and backticks stay
     case "$mode" in
-        notes_ok|vc_*) printf '%s\n' '# Changelog' '' '## 1.0' '' '* upstream text' '' '### Fork fixes after 1.0-ci3' '' '* an older fix' '' '### Fork fixes after 1.0-ci4' '' '* **A `ctl.sh` fix** - "quoted" and $HOME stay as they are' 'versionCode 9999' '' '---' '' '## 0.9' '' '* oldest' > "$R/seed/CHANGELOG.md" ;;
-        notes_none) printf '%s\n' '# Changelog' '' '### Fork fixes after 1.0-ci3' '' '* an older fix' > "$R/seed/CHANGELOG.md" ;;
+        notes_ok|notes_file|notes_file_new|vc_*) printf '%s\n' '# Changelog' '' '## 1.0' '' '* upstream text' '' '### Fork fixes after 1.0-ci3' '' '* an older fix' '' '### Fork fixes after 1.0-ci4' '' '* **A `ctl.sh` fix** - "quoted" and $HOME stay as they are' 'versionCode 9999' '' '---' '' '## 0.9' '' '* oldest' > "$R/seed/CHANGELOG.md" ;;
+        notes_none|notes_file_none) printf '%s\n' '# Changelog' '' '### Fork fixes after 1.0-ci3' '' '* an older fix' > "$R/seed/CHANGELOG.md" ;;
         notes_big) { printf '%s\n' '# Changelog' '' '### Fork fixes after 1.0-ci4' '' '* a fix'
             python3 -I -c 'print("\n".join("\u2014" * 100 for _ in range(250)))'; printf '%s\n' '' '---' '' '## 0.9'; } > "$R/seed/CHANGELOG.md" ;;
         notes_real) cp "$TREE/CHANGELOG.md" "$R/seed/CHANGELOG.md"
@@ -624,7 +641,18 @@ print("header_vc=%s section=%s first=%s older=%s other=%s chars=%d" % (vc, "yes"
             [ "$mode" = notes_big ] && nb=$(python3 -I -c 'import json, sys
 rest = json.load(open(sys.argv[1]))["body"].partition("\n\n")[2]; e = len(json.dumps(rest)) - 2
 print("section=%s cut=%s" % ("yes" if rest.startswith("### Fork fixes after 1.0-ci4\n\n* a fix\n") else "no", "yes" if 59000 < e <= 60000 else "no:%d" % e))' "$R/fake/post.json" 2>&1)
-            echo "$mode: rc=$rc $nb" ;;
+            echo "$mode: rc=$rc $nb"
+            fd=$(git --git-dir="$R/forge.git" show main:update.json | python3 -I -c 'import json, subprocess, sys
+forge, vb, gd, post = sys.argv[1:]
+c = json.load(sys.stdin).get("changelog")
+kind = {forge + "/o/r/raw/commit/" + vb + "/CHANGELOG.md": "commit", forge + "/o/r/raw/branch/main/RELEASE_NOTES.md": "notes"}.get(c, "other:%s" % c)
+r = subprocess.run(["git", "--git-dir=" + gd, "show", "main:RELEASE_NOTES.md"], capture_output=True)
+rest = json.load(open(post))["body"].partition("\n\n")[2]
+f = "none" if r.returncode else "section" if rest and r.stdout.decode() == rest + "\n" else "old" if r.stdout == b"old notes\n" else "other"
+n = subprocess.run(["git", "--git-dir=" + gd, "rev-list", "--count", vb + "..main"], capture_output=True, text=True).stdout.strip()
+fs = subprocess.run(["git", "--git-dir=" + gd, "diff", "--name-only", vb, "main"], capture_output=True, text=True).stdout.split()
+print("changelog=%s file=%s commits=%s files=%s" % (kind, f, n, ",".join(sorted(fs))))' "$FORGE" "$VB" "$R/forge.git" "$R/fake/post.json" 2>&1)
+            echo "${mode}_feed: $fd" ;;
         *) echo "$mode: rc=$rc posts=$(cat "$R/fake/calls" 2>/dev/null | grep -c '^POST /api/v1/repos/o/r/releases$') update_json_vc=$uj zip_vc=$(unzip -p "$R/fake/asset" module.prop 2>/dev/null | sed -n 's/^versionCode=//p')" ;;
     esac
 done
