@@ -62,6 +62,16 @@ else
     unset _b
 fi
 GETPROP="${WGS_GETPROP:-/system/bin/getprop}"
+# resetprop of the root manager: "-w NAME VALUE" sleeps until the property is
+# no longer VALUE (service.sh: screen, radio). None: getprop is asked instead.
+if [ -n "$WGS_RESETPROP" ]; then RESETPROP=$WGS_RESETPROP
+else
+    RESETPROP=""
+    for _b in "$WGS_ADB_DIR/ksu/bin/resetprop" "$WGS_ADB_DIR/ap/bin/resetprop" "$(command -v resetprop 2>/dev/null)"; do
+        [ -n "$_b" ] && [ -x "$_b" ] && { RESETPROP=$_b; break; }
+    done
+    unset _b
+fi
 RT_TABLES="${WGS_RT_TABLES:-/data/misc/net/rt_tables}"
 
 IFACE=wgs0
@@ -87,8 +97,36 @@ awg_kernel_ver() { cat "$AWG_SYS/version" 2>/dev/null; }
 QUIET_ON_SHUTDOWN=0
 
 # ---- small helpers -----------------------------------------------------------
-mono_now() { cut -d. -f1 /proc/uptime; }
+# read is a builtin: no program for the time since boot
+mono_now() { read -r _mn _ < /proc/uptime; echo "${_mn%%.*}"; }
 epoch_now() { date +%s; }
+
+# the watchdog's event pipe (service.sh). wake_watchdog: something was changed,
+# look at everything now. Opened read+write, so it never blocks.
+EVT="$STATE/events"
+wake_watchdog() { [ -p "$EVT" ] && echo wake 1<>"$EVT"; return 0; } 2>/dev/null
+
+# ---- only our own processes -------------------------------------------------------
+# Android has 32768 process numbers and gives the number of an ended process to
+# another program within minutes. So a noted number alone is never enough to
+# stop something: it must still be ours.
+cmd_of() { tr '\0' ' ' 2>/dev/null < "/proc/$1/cmdline"; }
+is_watchdog() {  # PID - this module's service.sh, not the one of another module
+    [ -n "$1" ] || return 1
+    case "$(cmd_of "$1")" in *"$MODDIR/service.sh "*|*/wg-shield/service.sh\ *) return 0 ;; esac
+    return 1
+}
+is_helper() {    # PID - a program the watchdog waits for (service.sh, feed)
+    [ -n "$1" ] || return 1
+    case "$(cmd_of "$1")" in *"$IP monitor link route rule "*|*"inotifyd - $DATA:wy "*) return 0 ;; esac
+    return 1
+}
+stop_child() {   # PID - stop it if this shell started it and it still runs
+    [ -n "$1" ] && read -r _sc 2>/dev/null < "/proc/$1/stat" || return 0
+    _sc=${_sc##*) }; _sc=${_sc#* }
+    [ "${_sc%% *}" = $$ ] && kill "$1" 2>/dev/null
+    return 0
+}
 
 shutting_down() {
     [ -x "$GETPROP" ] || return 1
@@ -202,7 +240,8 @@ settings_load() {
     [ -f "$CONF" ] || return 0
     # "|| [ -n ]": a last line without a line break (edited by hand) counts too
     while IFS='=' read -r k v || [ -n "$k" ]; do
-        v=$(printf '%s' "$v" | tr -d '\r')
+        # edited on Windows: a carriage return at the end of the line
+        case "$v" in *[!A-Za-z0-9._-]*) v=$(printf '%s' "$v" | tr -d '\r') ;; esac
         case "$k" in
             ACTIVE) tunnel_name_ok "$v" && S_ACTIVE=$v ;;
             LAST) tunnel_name_ok "$v" && S_LAST=$v ;;
@@ -240,8 +279,12 @@ settings_save() {
 lock_try() {
     # _li _lp _lm, not plain names: callers keep values of their own across
     # the wait (ctl.sh pause keeps the minutes in m)
+    # LOCK_NEW=1 between mkdir and the pid in it: a TERM right there left a
+    # lock nobody owned, busy for 30 s (service.sh wd_stop removes it)
     mkdir -p "$STATE"
-    if mkdir "$STATE/lock" 2>/dev/null; then echo $$ > "$STATE/lock/pid"; return 0; fi
+    LOCK_NEW=1
+    if mkdir "$STATE/lock" 2>/dev/null; then echo $$ > "$STATE/lock/pid"; LOCK_NEW=0; return 0; fi
+    LOCK_NEW=0
     _li=$(stat -c %i "$STATE/lock" 2>/dev/null)
     _lp=$(cat "$STATE/lock/pid" 2>/dev/null)
     if [ -n "$_lp" ]; then
@@ -264,7 +307,9 @@ lock_try() {
     fi
     if [ -n "$_li" ] && [ "$(stat -c %i "$STATE/lock" 2>/dev/null)" = "$_li" ] && [ "$(cat "$STATE/lock/pid" 2>/dev/null)" = "$_lp" ]; then
         rm -rf "$STATE/lock"
-        if mkdir "$STATE/lock" 2>/dev/null; then echo $$ > "$STATE/lock/pid"; return 0; fi
+        LOCK_NEW=1
+        if mkdir "$STATE/lock" 2>/dev/null; then echo $$ > "$STATE/lock/pid"; LOCK_NEW=0; return 0; fi
+        LOCK_NEW=0
     else
         rmdir "$STATE/lock/takeover" 2>/dev/null
     fi
@@ -428,7 +473,8 @@ reason_words() {
 module_desc() {  # keep the manager's description line in sync with the state
     prop="$MODDIR/module.prop"
     [ -w "$prop" ] || return 0
-    case "$ST_STATE" in
+    if [ "$ST_REASON" = suspended ]; then d="🟡 Mobile data suspended (phone call?) · $ST_TUNNEL"
+    else case "$ST_STATE" in
         up) d="🟢 Protected · $ST_TUNNEL$( [ "$ST_TYPE" = amneziawg ] && echo ' (AmneziaWG)')" ;;
         handshaking)
             _dn="$ST_TUNNEL$( [ "$ST_TYPE" = amneziawg ] && echo ' (AmneziaWG)')"
@@ -453,7 +499,7 @@ module_desc() {  # keep the manager's description line in sync with the state
             esac ;;
         error) if [ "$ST_BLOCK" = 1 ]; then d="⚠️ Error: $(reason_words "$ST_REASON") · internet blocked (kill switch)"; else d="⚠️ Error: $(reason_words "$ST_REASON") · direct connection"; fi ;;
         *) d="⚪ Off · direct connection" ;;
-    esac
+    esac; fi
     line="description=Always-on kernel WireGuard / AmneziaWG tunnel without an app, with kill switch. Status: $d"
     grep -qxF "$line" "$prop" 2>/dev/null && return 0
     tmp="$prop.tmp.$$"

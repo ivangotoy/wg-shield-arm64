@@ -329,7 +329,8 @@
     <div class="section">
       <div class="section-title"><span class="s-accent"></span>Watchdog</div>
       <div class="d-stat"><span class="k">Running</span><span class="v" id="w-run">-</span></div>
-      <div class="d-stat"><span class="k">Last check</span><span class="v" id="w-tick">-</span></div>
+      <div class="d-stat"><span class="k">Mode</span><span class="v wrap" id="w-watch">-</span></div>
+      <div class="d-stat"><span class="k">Last full check</span><span class="v" id="w-tick">-</span></div>
     </div>
   </div>
 
@@ -430,7 +431,7 @@
         <button class="btn-s clip" onclick="doCheck()">Check now</button>
         <button class="btn-s clip m" onclick="doDiag()">Report</button>
       </div>
-      <div class="note">Check now: put the tunnel and its routing rules in the wanted state at once (the watchdog does it every 10 s). Report: everything needed to troubleshoot, ready to copy - private keys are never in it.</div>
+      <div class="note">Check now: put the tunnel and its routing rules in the wanted state at once (the watchdog does it by itself when something changes). Report: everything needed to troubleshoot, ready to copy - private keys are never in it.</div>
       <div class="inrow"><button class="btn-s clip m" style="flex:1" id="restart-btn" onclick="doRestart(this)">Restart WG Shield</button></div>
       <div class="note">Restart: stops the watchdog, builds the tunnel again (new connection to the server) and starts the watchdog again - for when something looks stuck. Takes a few seconds; the kill switch keeps blocking meanwhile, nothing leaks. Tap twice to confirm.</div>
       <pre class="term hidden" id="diag-out"></pre>
@@ -686,6 +687,7 @@ const TYPE = t => t === 'amneziawg' ? 'AmneziaWG' : t === 'wireguard' ? 'WireGua
 function renderBanner(st) {
   if (st.watchdog !== 'running') { setBanner('b-error', 'Watchdog not running - nothing is being maintained. Reboot the phone.'); return; }
   const tn = esc(st.tunnel);
+  if (st.reason === 'suspended') { setBanner('b-warn', 'Mobile data paused by the phone (a call?)'); return; }
   switch (st.state) {
     case 'up': if (st.reason === 'recovering') setBanner('b-warn', healText(st) + ' - checking it answers…'); else setBanner('', `Protected · ${tn} · handshake ${fmtDur(st.handshake_age)} ago`); break;
     case 'handshaking': setBanner('b-warn', st.reason === 'recovering' ? healText(st) + '…' : st.reason === 'no_network' ? `No network yet - ${tn} starts when one is up` : st.reason === 'resolving' ? `Looking up ${esc((st.endpoint_host || '').replace(/:\d+$/, ''))} for ${tn}…` : `Connecting to ${tn}…`); break;
@@ -708,6 +710,11 @@ function renderRoute(st) {
   $('rn-tun1').textContent = st.tunnel || 'Tunnel';
   $('rn-tun2').textContent = st.endpoint_host ? st.endpoint_host.replace(/:\d+$/, '') : st.endpoint ? st.endpoint.replace(/:\d+$/, '') : 'off';
   $('rn-net2').textContent = EXIT.ip || (st.state === 'up' ? 'via tunnel' : '-');
+  if (st.reason === 'suspended') {
+    set('rn-ph', 'on'); set('rn-tun', 'warn'); set('rn-net', 'off'); setL('rl-1', ''); setL('rl-2', '');
+    $('rn-tun2').textContent = 'waiting'; $('rn-net2').textContent = '-';
+    return;
+  }
   switch (st.state) {
     case 'up': set('rn-ph', 'on'); set('rn-tun', 'on'); set('rn-net', 'on'); setL('rl-1', 'flow'); setL('rl-2', 'flow'); break;
     case 'handshaking': set('rn-ph', 'on'); set('rn-tun', 'warn'); set('rn-net', 'off'); setL('rl-1', ''); setL('rl-2', ''); $('rn-tun2').textContent = st.reason === 'recovering' ? 'recovering' : 'connecting'; break;
@@ -730,6 +737,7 @@ function renderStats(st) {
   const lbl = { up: st.reason === 'recovering' ? 'Checking' : 'Protected', handshaking: st.reason === 'recovering' ? 'Recovering' : 'Connecting', down: 'Down', paused: 'Paused', error: 'Error', off: 'Off' };
   const cls = { up: st.reason === 'recovering' ? 'a' : '', handshaking: 'a', down: ks(st) ? 'r' : 'a', paused: 'a', error: 'r', off: 'm' };
   $('s-state').textContent = lbl[st.state] || '-'; $('s-state').className = 'val ' + (st.state in cls ? cls[st.state] : 'm');
+  if (st.reason === 'suspended') { $('s-state').textContent = 'Waiting'; $('s-state').className = 'val a'; }
   const hs = st.handshake_age;
   $('s-hs').textContent = hs && hs !== '-' ? fmtDur(hs) : '-';
   $('s-hs').className = 'val ' + (!hs || hs === '-' ? 'm' : num(hs) > 180 ? 'r' : num(hs) > 135 ? 'a' : '');
@@ -773,7 +781,8 @@ function renderTunnel(st) {
   $('t-dns').className = 'v wrap ' + (dn ? '' : 'm');
   $('t-heal').className = 'v wrap ' + (!on ? 'm' : st.recover === 'failed' ? 'r' : st.recover ? 'a' : '');
   $('w-run').textContent = st.watchdog === 'running' ? 'yes' : 'NO'; $('w-run').className = 'v ' + (st.watchdog === 'running' ? '' : 'r');
-  $('w-tick').textContent = st.tick_age !== undefined ? st.tick_age + ' s ago' : '-';
+  $('w-tick').textContent = st.tick_age === undefined ? '-' : fmtDur(st.tick_age) + ' ago';
+  $('w-watch').textContent = st.watch === 'events' ? 'acts on changes, sleeps otherwise' : st.watch ? 'every 10 s' : '-';
   $('hdr-ver').textContent = st.version ? 'v' + st.version : '';
   $('foot-l').textContent = (st.version ? 'v' + st.version : '') + (EXEC_MODE === 'legacy' ? ' · sync' : '');
   $('foot-info').textContent = st.tunnel ? st.tunnel : '';

@@ -25,7 +25,9 @@ case "$st" in
         esac ;;
     off) echo "Off - direct connection" ;;
     error) printf '%s\n' "Error: $(reason_words "$(val reason)")" ;;
-    down) printf '%s\n' "Tunnel down: $(reason_words "$(val reason)")" ;;
+    down)
+        if [ "$(val reason)" = suspended ]; then printf '%s\n' "Waiting: mobile data paused by the phone (a call?) - $tn goes on by itself after it"
+        else printf '%s\n' "Tunnel down: $(reason_words "$(val reason)")"; fi ;;
     paused)
         if [ "$(val reason)" = trusted_wifi ]; then
             printf '%s\n' "Off on trusted Wi-Fi $(val trusted_wifi) - direct connection; the tunnel starts on other networks"

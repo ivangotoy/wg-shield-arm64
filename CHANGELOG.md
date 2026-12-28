@@ -1,5 +1,52 @@
 # Changelog
 
+## 2.12
+
+WG Shield stops only its own processes.
+
+* **Fixed: restarting or stopping the watchdog could stop a process of another program** - Android gives the number of an ended process to another program, and WG Shield 2.11 trusted some of its old numbers. Now every process is checked before it is stopped: it must have been started by WG Shield. The tunnel and the kill switch were not affected
+* **Fixed: another module's watchdog could be taken for WG Shield's own** in the status and by **Restart WG Shield**
+* **Fixed: a network change could be noticed late** if it came in the short moment in which the module was starting its network watcher again
+
+### Fork fixes after 2.10.1-ci34
+
+* **Kill switch: app lookups stay in the tunnel while the module looks a server up** - with 1.1.1.1, 1.0.0.1 or 8.8.8.8 as the tunnel's DNS they could take rule 5001 out through your network; the rule now takes only queries without a network's mark
+* **Kill switch: a network that comes while there is no default network yet stays in the tunnel** - the next check removed its rules again
+* **A network change during a WebUI check is followed within a second or so**, not at the next check 10 s later
+* **Restart WG Shield keeps working after the manager app is closed** - the new watchdog belonged to the app's process group and could be stopped with it
+* **Tunnel files with the WireGuard app's app list, or with AmneziaWG settings left empty, can be switched on** - the app list is ignored (the Log says so), an empty setting is left out (an empty `HeaderProtectionKey` is still refused at the import)
+* **`PersistentKeepalive = 0` or `off` counts as not set (25 s is used)** - an idle tunnel was taken for dead, and with the kill switch off it never came up
+* **A switch takes the new tunnel's `MTU`** - it kept the one of the tunnel before
+
+---
+
+## 2.11
+
+WG Shield now sleeps while nothing changes.
+
+* **Far less CPU in the background** - up to 2.10.2 the module checked everything every 10 seconds. Now the system tells it when something changed (network, routing rules, DNS redirect, settings, screen) and it sleeps in between; a full check still runs every 15 minutes, and every few seconds while the tunnel is not up. On the test phone its use went from about 4.3 % of one CPU core to 0.3-0.4 %
+* **Internet is back sooner after a time without any network** - the module no longer waits for a ping that cannot be answered, and it does not restart a healthy tunnel for it. On the test phone traffic runs again less than 4 seconds after Wi-Fi is switched on
+* **Recovery ends with the first answer** - while a tunnel is being recovered it is pinged every 2 seconds, so no second restart is started for a tunnel that works again
+* **The open WebUI needs less CPU** - while the tunnel is up it reads only the numbers that change
+* **Restart WG Shield** starts the watchdog the same light way as at boot
+* **Dashboard > Watchdog > Mode** shows whether the module acts on changes. Where the phone does not report them, it checks every 10 seconds as before (`ctl.sh poll`: `watch=events` or `watch=timer`)
+* **Status file for other modules** - rewritten when something changed, not every 10 seconds: `handshake_age`, `rx`, `tx` and `updated` can be minutes old, `ctl.sh status` refreshes them
+* README and Help: how the watchdog works now
+
+---
+
+## 2.10.2
+
+A phone call on the other SIM no longer upsets the tunnel.
+
+* **Calls with two SIMs: the tunnel waits instead of being changed** - on many phones a call on the SIM that does not carry the mobile data stops the data until you hang up. WG Shield took that for a dead tunnel: it restarted it, switched to another tunnel with *Auto-switch* on, and showed a notification. Now it sees that Android has suspended mobile data and waits: no restart, no switch, no notification, and the same tunnel goes on after the call
+* **WebUI and manager line say what is going on** - *Mobile data paused by the phone (a call?)*, state *Waiting* (status key `reason=suspended`). A speed test is refused during that time, so no server gets a false "no handshake"
+* **No false "routing rules were changed by someone else"** in the log when Wi-Fi goes: Android drops the network's name a moment before its rules, and the same rule then looked different
+* **Restart WG Shield no longer answers "busy" for no reason** - stopping the watchdog at the wrong instant could leave its lock behind for up to 30 seconds
+* Help: what happens to mobile data during a phone call, and what helps
+
+---
+
 ## 2.10.1
 
 Fixes after 2.10 - by [ivangotoy](https://github.com/ivangotoy) (PR #6).
@@ -72,16 +119,6 @@ Fixes after 2.10 - by [ivangotoy](https://github.com/ivangotoy) (PR #6).
 
 * **The module card's pause end is the time alone** - *Paused until 02:00 · direct connection* also for a pause that ends after midnight; the word *tomorrow* stayed on the card after midnight had passed
 * **The manager's update dialog shows only this release's notes** - `update.json` names `RELEASE_NOTES.md`, which each release writes with its own section of this changelog, instead of the whole changelog
-
-### Fork fixes after 2.10.1-ci34
-
-* **Kill switch: app lookups stay in the tunnel while the module looks a server up** - with 1.1.1.1, 1.0.0.1 or 8.8.8.8 as the tunnel's DNS they could take rule 5001 out through your network; the rule now takes only queries without a network's mark
-* **Kill switch: a network that comes while there is no default network yet stays in the tunnel** - the next check removed its rules again
-* **A network change during a WebUI check is followed within a second or so**, not at the next check 10 s later
-* **Restart WG Shield keeps working after the manager app is closed** - the new watchdog belonged to the app's process group and could be stopped with it
-* **Tunnel files with the WireGuard app's app list, or with AmneziaWG settings left empty, can be switched on** - the app list is ignored (the Log says so), an empty setting is left out (an empty `HeaderProtectionKey` is still refused at the import)
-* **`PersistentKeepalive = 0` or `off` counts as not set (25 s is used)** - an idle tunnel was taken for dead, and with the kill switch off it never came up
-* **A switch takes the new tunnel's `MTU`** - it kept the one of the tunnel before
 
 ---
 

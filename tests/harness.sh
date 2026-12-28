@@ -288,8 +288,12 @@ EOF
     printf '#!/bin/sh\ncase "$1" in sys.powerctl) [ -f "%s" ] && echo reboot; exit 0 ;; esac\nexec "%s" "$@"\n' "$RUN/nc.off" "$FAKES/getprop" > "$FAKES/getprop-off"
     chmod 755 "$FAKES"/nc-* "$FAKES"/dumpsys-* "$FAKES/getprop-off"
     nc_box() { NC_RUN="$RUN" WGS_FAKES="$FAKES" unshare -n "$FAKES/nc-box" "$@" > "$RUN/nc-$1.out" 2>/dev/null & }
-    WGS_FAST=2 nc_box plain 13 0 0; nc_b1=$!
-    WGS_FAST=0 WGS_HEAL_WAIT=60 nc_box heal 5 0 1; nc_b2=$!
+    # an inotifyd that never reports, one that does not work: the watchdog waits for
+    # events / checks every 10 s (the same in all three shells, with or without a real one)
+    printf '#!/bin/sh\nwhile :; do sleep 1; done\n' > "$FAKES/nc-inotifyd"; chmod 755 "$FAKES/nc-inotifyd"
+    WGS_INOTIFYD=/bin/false WGS_FAST=2 nc_box plain 17 0 0; nc_b1=$!
+    WGS_INOTIFYD="$FAKES/nc-inotifyd" WGS_FAST=2 nc_box events 13 0 0; nc_b4=$!
+    WGS_FAST=0 WGS_HEAL_WAIT=60 nc_box heal 8 0 1; nc_b2=$!
     WGS_FAST=1000 nc_box hold 0 5 0; nc_b3=$!
     nc_out() { sed -n "s/^$2=//p" "$RUN/nc-$1.out"; }
     nc_in() { [ -n "$1" ] && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ] && echo yes || echo "no ($1)"; }
@@ -337,6 +341,8 @@ EOF
     sleep 1
     check "lock free: one tick for one change" 1 "$(( $(nc_n) - n ))"
     # the WebUI's poll holds the lock (dumpsys takes 1.3 s) and has read the old network already
+    # (a full pass, as while the watchdog has no events: else a poll takes no lock)
+    rm -f "$STATE/ev_ok"
     WGS_DUMPSYS="$FAKES/dumpsys-slow" WGS_NETS_RECHECK=0 $TSH "$MOD/ctl.sh" poll >/dev/null 2>&1 & c=$!
     _n=0; while [ ! -d "$STATE/lock" ] && [ "$_n" -lt 100 ]; do sleep 0.02; _n=$((_n + 1)); done
     sleep 0.7; b=$([ -d "$STATE/lock" ] && echo held || echo free)
@@ -457,9 +463,13 @@ EOF
     kill "$nc_w" "$nc_t" 2>/dev/null; b=$(nc_gone "$nc_w")
 
     # the watchdogs that ran next to all this
-    wait "$nc_b1" "$nc_b2" "$nc_b3"
+    wait "$nc_b1" "$nc_b2" "$nc_b3" "$nc_b4"
     set -- $(nc_out plain gaps)
-    check "no network change: 2 s to the second tick after the start, then 10 s" "yes yes" "$(nc_in "${1:-}" 19 35) $(nc_in "${2:-}" 99 120)"
+    # (it is started three times first, each time with a tick)
+    while [ $# -gt 1 ] && [ "$1" -lt 90 ]; do shift; done
+    check "no network change, a source of events missing: a tick every 10 s" yes "$(nc_in "${1:-}" 99 120)"
+    set -- $(nc_out events gaps)
+    check "no network change, events: 2 s to the second tick after the start, then none within 10 s" "yes " "$(nc_in "${1:-}" 19 35) ${2:-}"
     set -- $(nc_out heal gaps)
     check "a recovery under way: a tick every 2 s" "restart 1/2 yes yes" "$(nc_out heal recover) $(nc_in "${1:-}" 19 35) $(nc_in "${2:-}" 19 35)"
     check "the lock held for 5 s, no network change: no tick, still the holder's, no busy loop" "0 holder yes" "$(nc_out hold held) $(nc_in "$(nc_out hold cpu)" 0 49)"
