@@ -3,7 +3,7 @@
 # Our ip rules sit before netd's (prefs 5000-5022, netd starts at 10000):
 #   5000  iif lo to <endpoint>/32          lookup <default net table>   tunnel's own UDP
 #         (an IPv6 endpoint: the same rule in the IPv6 rules, to <endpoint>/128)
-#   5001  iif lo to <resolver>/32 uidrange 0-0 dport 53 lookup <default net table>
+#   5001  iif lo to <resolver>/32 fwmark 0x0/0xffff uidrange 0-0 dport 53 lookup <default net table>
 #         only while resolve_host looks a host-name endpoint up (seconds)
 #   5010  iif lo lookup local_network suppress_prefixlength 0            hotspot / local
 #   5011  iif lo lookup <default>_local suppress_prefixlength 0          LAN (only while an Android VPN exists)
@@ -787,10 +787,12 @@ resolve_host() {
         # app talking to the same address (1.1.1.1 and 8.8.8.8 are DoT / DoH
         # servers too) stays in it meanwhile. An ip that does not know
         # "dport" in a rule: by uid only; none of both: every packet to the
-        # resolver, as up to 2.8
-        "$IP" rule add pref 5001 iif lo to "$srv/32" uidrange 0-0 dport 53 lookup "$DEFN" 2>/dev/null ||
-            "$IP" rule add pref 5001 iif lo to "$srv/32" uidrange 0-0 lookup "$DEFN" 2>/dev/null ||
-            "$IP" rule add pref 5001 iif lo to "$srv/32" lookup "$DEFN" 2>/dev/null
+        # resolver, as up to 2.8. Only without a network's mark, as our query
+        # is: an app's DNS redirected to this address (dns_ensure) is routed
+        # again as uid 0, but keeps the mark netd gave it
+        "$IP" rule add pref 5001 iif lo to "$srv/32" fwmark 0x0/0xffff uidrange 0-0 dport 53 lookup "$DEFN" 2>/dev/null ||
+            "$IP" rule add pref 5001 iif lo to "$srv/32" fwmark 0x0/0xffff uidrange 0-0 lookup "$DEFN" 2>/dev/null ||
+            "$IP" rule add pref 5001 iif lo to "$srv/32" fwmark 0x0/0xffff lookup "$DEFN" 2>/dev/null
         out=$("$BB" timeout "$_rt" "$BB" nslookup "$1" "$srv" 2>/dev/null); _rr=$?
         while "$IP" rule del pref 5001 2>/dev/null; do :; done
         # 127: the busybox has no timeout or no nslookup applet (a lookup
