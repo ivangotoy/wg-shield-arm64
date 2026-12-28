@@ -201,9 +201,257 @@ check() {  # check DESCRIPTION EXPECTED ACTUAL
     if [ "$2" = "$3" ]; then PASS=$((PASS + 1)); echo "  ok   $1"
     else FAILN=$((FAILN + 1)); echo "  FAIL $1: expected '$2', got '$3'"; fi
 }
+# Without a uid range in the namespace (WGS_UIDS is not 1) the kernel refuses
+# every "uidrange" rule but 0-0 ("Invalid uid range"); the module then rightly
+# writes one "rules check:" warning per set of rules. For the checks of that:
+# rules_lack - per family how the kernel's 50xx rules differ from what
+# $STATE/rules.want holds without its uidrange lines: "" = what is missing is
+# exactly the uidrange rules. The words of a rule are compared, not their order
+rules_lack() {
+    local fam
+    for fam in -4 -6; do
+        { sed -n "s/^$fam rule add pref /want /p" "$STATE/rules.want" | grep -v ' uidrange '
+          "$REALIP" $fam rule | sed -n 's/^\(50[0-9][0-9]\):/have \1/p'; } | awk -v fam="$fam" '
+            { sub(/[ \t]from all/, ""); sub(/ fwmark 0x0\//, " fwmark 0/"); n = split($0, w, " "); k = ""
+              for (i = 2; i <= n; i++) { sub(/\/(32|128)$/, "", w[i]); for (j = i; j > 2 && w[j - 1] > w[j]; j--) { t = w[j]; w[j] = w[j - 1]; w[j - 1] = t } }
+              for (i = 2; i <= n; i++) k = k " " w[i]
+              d[k] += (w[1] == "want") ? 1 : -1 }
+            END { for (k in d) if (d[k]) printf "%s %s:%s;", fam, (d[k] > 0) ? "missing" : "too many", k }'
+    done
+}
+# rules_warns - how many "rules check:" warnings in the log are about more (or
+# less) than the uidrange rules of their list (5014 is in both families)
+rules_warns() {
+    awk '/ rules check: IPv4 / {
+        s = $0; sub(/.* rules check: IPv4 /, "", s); split(s, a, /[ ,]+/)
+        w = $0; sub(/.* wanted: /, "", w); n = split(w, r, ";"); u4 = u6 = 0
+        for (i = 1; i <= n; i++) if (r[i] ~ / uidrange /) { u4++; if (r[i] ~ /5014 /) u6++ }
+        if (a[3] - a[1] != u4 || a[7] - a[5] != u6) bad++ }
+        END { print bad + 0 }' "$WGS_DATA/logs/wg-shield.log"
+}
 want() { [ -z "$FILTER" ] || case "$1" in *"$FILTER"*) return 0 ;; *) return 1 ;; esac; }
 
 # ---- cases -----------------------------------------------------------------------
+if want netchange; then
+    echo "netchange: a network change while the lock is held, a new network while there is no default one"
+    # nc-ticks STATE OUT: the time (ms) of every tick of the watchdog, a line each
+    cat > "$FAKES/nc-ticks" <<'EOF'
+#!/usr/bin/env bash
+last=""
+while [ -d "$1" ]; do
+    s=$(stat -c '%s %.3Y' "$1/tick" 2>/dev/null)
+    case "$s" in ""|"0 "*) ;; *) s=${s#* }; s=${s//[!0-9]/}; [ "$s" = "$last" ] || { last=$s; echo "$s" >> "$2"; } ;; esac
+    sleep 0.05
+done
+EOF
+    # nc-box NAME SECONDS HOLD HEAL: a watchdog of its own (data folder, network
+    # namespace) next to the cases below, no network change in it; prints the
+    # seconds x10 between its ticks. HOLD > 0: a living process holds the lock
+    # that long; prints the ticks meanwhile, whose lock it was at the end,
+    # % of a CPU the watchdog used and the time x10 to the next tick
+    cat > "$FAKES/nc-box" <<'EOF'
+#!/usr/bin/env bash
+B="$NC_RUN/nc-$1"; rm -rf "$B"; mkdir -p "$B/dl"
+export WGS_DATA="$B/data" WGS_DL="$B/dl" WGS_IPT_DIR="$B/ipt" WGS_SYSNET="$B/sysnet" WGS_BACKUP_ROOT="$B/bk"; S="$B/data/state"
+ip link set lo up; ip link add wlan0 type veth peer name wlan0p; ip link set wlan0p up; ip link set wlan0 up
+ip addr add 192.168.1.50/24 dev wlan0; ip route add default via 192.168.1.1 dev wlan0 table 1028
+ip rule add pref 16000 fwmark 0x10064/0x1ffff iif lo lookup 1028
+ip rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1028
+printf '%s\n' '[Interface]' 'PrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' 'Address = 10.2.0.2/32' '[Peer]' 'PublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=' 'AllowedIPs = 0.0.0.0/0' 'Endpoint = 203.0.113.30:51820' > "$B/dl/wg-NB-1.conf"
+c() { $WGS_SH "$WGS_MODDIR/ctl.sh" "$@" >/dev/null 2>&1; }
+cpu() { awk '{ print $14 + $15 + $16 + $17 }' "/proc/$1/stat" 2>/dev/null || echo 0; }
+c import wg-NB-1.conf; c set gpay 0; c set checks off; date +%s > "$S/fake_hs"; c up wg-NB-1
+[ "$4" = 1 ] && echo $(( $(date +%s) - 300 )) > "$S/fake_hs"
+"$WGS_FAKES/nc-ticks" "$S" "$B/ticks" & t=$!
+$WGS_SH "$WGS_MODDIR/service.sh" </dev/null >/dev/null 2>&1 &
+i=0; while [ ! -s "$B/ticks" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+w=$(cat "$S/watchdog.pid")
+if [ "$3" -gt 0 ]; then
+    sleep 60 & h=$!
+    i=0; while ! mkdir "$S/lock" 2>/dev/null && [ $i -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
+    echo $h > "$S/lock/pid"; sleep 0.2
+    n=$(grep -c . "$B/ticks"); u=$(cpu "$w"); sleep "$3"
+    echo "held=$(( $(grep -c . "$B/ticks") - n )) $([ "$(cat "$S/lock/pid")" = $h ] && echo holder || echo taken)"
+    echo "cpu=$(( ($(cpu "$w") - u) * 100 / ($(getconf CLK_TCK) * $3) ))"
+    rm -rf "$S/lock"; kill $h; f=$(date +%s%3N)
+    i=0; while [ "$(grep -c . "$B/ticks")" = "$n" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+    echo "next=$(( ($(date +%s%3N) - f) / 100 ))"
+else
+    sleep "$2"
+    echo "gaps=$(awk 'NR > 1 { printf "%s%d", (NR > 2 ? " " : ""), ($1 - p) / 100 } { p = $1 }' "$B/ticks")"
+    echo "recover=$(sed -n 's/^recover=//p' "$S/status")"
+fi
+kill "$w" $t 2>/dev/null; sleep 0.3
+EOF
+    printf '#!/bin/sh\nsleep 1.3\nexec "%s" "$@"\n' "$FAKES/dumpsys" > "$FAKES/dumpsys-slow"
+    printf '#!/bin/sh\necho x >> "%s"\nexec "%s" "$@"\n' "$RUN/nc.calls" "$FAKES/dumpsys" > "$FAKES/dumpsys-cnt"
+    printf '#!/bin/sh\ncase "$1" in sys.powerctl) [ -f "%s" ] && echo reboot; exit 0 ;; esac\nexec "%s" "$@"\n' "$RUN/nc.off" "$FAKES/getprop" > "$FAKES/getprop-off"
+    chmod 755 "$FAKES"/nc-* "$FAKES"/dumpsys-* "$FAKES/getprop-off"
+    nc_box() { NC_RUN="$RUN" WGS_FAKES="$FAKES" unshare -n "$FAKES/nc-box" "$@" > "$RUN/nc-$1.out" 2>/dev/null & }
+    WGS_FAST=2 nc_box plain 13 0 0; nc_b1=$!
+    WGS_FAST=0 WGS_HEAL_WAIT=60 nc_box heal 5 0 1; nc_b2=$!
+    WGS_FAST=1000 nc_box hold 0 5 0; nc_b3=$!
+    nc_out() { sed -n "s/^$2=//p" "$RUN/nc-$1.out"; }
+    nc_in() { [ -n "$1" ] && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ] && echo yes || echo "no ($1)"; }
+
+    # the way out of an address (and mark): wgs0, wlan0, rmnet0 or blocked
+    nc_dev() { _f=-4; case "$1" in *:*) _f=-6 ;; esac; _r=$(ip $_f route get "$@" 2>&1 | head -n 1); case "$_r" in *" dev "*) _r=${_r#* dev }; echo "${_r%% *}" ;; *) echo blocked ;; esac; }
+    nc_safe() { _d=$(nc_dev "$@"); case "$_d" in wgs0|blocked) echo safe ;; *) echo "around the tunnel ($_d)" ;; esac; }
+    nc_def() { printf '%s\n' "rule add pref 31000 fwmark 0x0/0xffff iif lo lookup $1" "rule del pref 31000 fwmark 0x0/0xffff iif lo lookup $2" | ip -batch -; }
+    # nc_follow DEV TENTHS: yes once the tunnel's own packets leave through DEV
+    nc_follow() {
+        _e=$(( $(date +%s%3N) + $2 * 100 ))
+        while [ "$(nc_dev 203.0.113.10)" != "$1" ]; do [ "$(date +%s%3N)" -lt "$_e" ] || { echo "no, still $(nc_dev 203.0.113.10)"; return; }; sleep 0.1; done
+        echo yes
+    }
+    nc_n() { grep -c . "$RUN/nc.ticks" 2>/dev/null; }
+    nc_wd() {  # start the watchdog, wait for its first tick and its network watch
+        rm -f "$STATE/monitor.pid" "$STATE/tick" "$RUN/nc.ticks"; [ -n "$nc_t" ] && kill "$nc_t" 2>/dev/null
+        "$FAKES/nc-ticks" "$STATE" "$RUN/nc.ticks" & nc_t=$!
+        WGS_FAST=0 WGS_TICK=60 $TSH "$MOD/service.sh" </dev/null >/dev/null 2>&1 & nc_w=$!
+        _n=0; while { [ ! -s "$STATE/monitor.pid" ] || [ ! -s "$RUN/nc.ticks" ]; } && [ "$_n" -lt 50 ]; do sleep 0.1; _n=$((_n + 1)); done
+        sleep 0.4
+    }
+    nc_gone() { _n=0; while kill -0 "$1" 2>/dev/null && [ "$_n" -lt 30 ]; do sleep 0.1; _n=$((_n + 1)); done; kill -0 "$1" 2>/dev/null && echo no || echo yes; }
+    nc_hold() { sleep 60 & nc_h=$!; _n=0; while ! mkdir "$STATE/lock" 2>/dev/null && [ "$_n" -lt 100 ]; do sleep 0.05; _n=$((_n + 1)); done; echo "$nc_h" > "$STATE/lock/pid"; }
+    nc_free() { rm -rf "$STATE/lock"; kill "$nc_h" 2>/dev/null; wait "$nc_h" 2>/dev/null; }
+    nc_cpu() { awk '{ print $14 + $15 + $16 + $17 }' "/proc/$nc_w/stat" 2>/dev/null || echo 0; }
+    nc_t=""
+
+    # B3: Wi-Fi (netId 100) and mobile data (101), Android is still checking both
+    reset_state
+    conf "$WGS_DL/wg-NC-1.conf" 203.0.113.10:51820
+    ctl import wg-NC-1.conf >/dev/null; ctl set gpay 0 >/dev/null; ctl set checks off >/dev/null
+    ip link add rmnet0 type veth peer name rmnet0p && ip link set rmnet0p up && ip link set rmnet0 up
+    ip addr add 10.64.0.2/24 dev rmnet0
+    ip route add 10.64.0.0/24 dev rmnet0 table 1029; ip route add default via 10.64.0.1 dev rmnet0 table 1029
+    echo "1029 rmnet0" >> "$WGS_RT_TABLES"
+    cp "$RUN/networks" "$RUN/nc.networks"
+    printf '%s\n' "100 INTERNET&NOT_RESTRICTED&TRUSTED" "101 INTERNET&NOT_RESTRICTED&TRUSTED" > "$RUN/networks"
+    ip rule add pref 16000 fwmark 0x10065/0x1ffff iif lo lookup 1029
+    date +%s > "$STATE/fake_hs"; ctl up wg-NC-1 >/dev/null
+    nc_wd
+    check "precondition: up over Wi-Fi, watchdog and its network watch running" "up wlan0 yes yes" "$(st state) $(nc_dev 203.0.113.10) $(kill -0 "$nc_w" 2>/dev/null && echo yes || echo no) $([ -s "$STATE/monitor.pid" ] && echo yes || echo no)"
+    n=$(nc_n); nc_def 1029 1028
+    check "lock free: the tunnel follows the new default network at once" yes "$(nc_follow rmnet0 25)"
+    sleep 1
+    check "lock free: one tick for one change" 1 "$(( $(nc_n) - n ))"
+    # the WebUI's poll holds the lock (dumpsys takes 1.3 s) and has read the old network already
+    WGS_DUMPSYS="$FAKES/dumpsys-slow" WGS_NETS_RECHECK=0 $TSH "$MOD/ctl.sh" poll >/dev/null 2>&1 & c=$!
+    _n=0; while [ ! -d "$STATE/lock" ] && [ "$_n" -lt 100 ]; do sleep 0.02; _n=$((_n + 1)); done
+    sleep 0.7; b=$([ -d "$STATE/lock" ] && echo held || echo free)
+    nc_def 1028 1029; wait "$c"
+    check "B3: default network changed during a WebUI poll: the tunnel follows within 3 s after it" "held yes" "$b $(nc_follow wlan0 30)"
+    ctl status >/dev/null
+    # held for longer, three changes meanwhile: the last one counts
+    nc_hold; sleep 0.2; n=$(nc_n); u=$(nc_cpu); b=$(date +%s%3N)
+    nc_def 1029 1028; sleep 0.8; nc_def 1028 1029; sleep 0.8; nc_def 1029 1028; sleep 0.7
+    u=$(( ($(nc_cpu) - u) * 100000 / ($(getconf CLK_TCK) * ($(date +%s%3N) - b)) ))
+    check "changes while the lock is held: no tick, the lock stays its living holder's" "0 $nc_h" "$(( $(nc_n) - n )) $(cat "$STATE/lock/pid" 2>/dev/null)"
+    check "changes while the lock is held: no busy loop (under 50 % of a CPU)" yes "$(nc_in "$u" 0 49)"
+    nc_free
+    check "B3: three changes while the lock was held: the tunnel is on the last network within 3 s after it" yes "$(nc_follow rmnet0 30)"
+    ctl status >/dev/null
+    # stopped with a change still waiting for the lock; the next watchdog follows it
+    nc_hold; nc_def 1028 1029; sleep 0.6; kill "$nc_w" 2>/dev/null
+    check "TERM with a change waiting for the lock: gone within 3 s, network watch too, the holder's lock left alone" "yes no $nc_h" "$(nc_gone "$nc_w") $([ -f "$STATE/monitor.pid" ] && echo yes || echo no) $(cat "$STATE/lock/pid" 2>/dev/null)"
+    nc_free
+    WGS_GETPROP="$FAKES/getprop-off" nc_wd
+    check "a new watchdog: on the network that is there now with its first tick" yes "$(nc_follow wlan0 5)"
+    nc_hold; : > "$RUN/nc.off"; n=$(nc_n); nc_def 1029 1028
+    check "shutdown, a change while the lock is held: the watchdog ends by itself, no tick" "yes 0" "$(nc_gone "$nc_w") $(( $(nc_n) - n ))"
+    rm -f "$RUN/nc.off"; kill "$nc_w" 2>/dev/null; nc_free
+    nc_def 1028 1029
+
+    # B4: Wi-Fi the default, mobile data in the background (101, permission 1), carrier
+    # service networks (102, 103: permission 3 and 2), an MMS one without internet (104)
+    ctl down >/dev/null
+    printf '%s\n' "100 INTERNET&NOT_RESTRICTED&TRUSTED&VALIDATED" "101 INTERNET&NOT_RESTRICTED&TRUSTED&VALIDATED" "102 IMS&INTERNET&NOT_RESTRICTED" "103 IMS&INTERNET&NOT_RESTRICTED" "104 MMS&NOT_RESTRICTED&TRUSTED" > "$RUN/networks"
+    ip rule del pref 16000 fwmark 0x10065/0x1ffff
+    for m in 0x50065/0x5ffff 0xd0066/0xdffff 0x90067/0x9ffff 0x10068/0x1ffff; do ip rule add pref 16000 fwmark $m iif lo lookup 1029; done
+    ip -6 route add default dev rmnet0 table 1029; ip -6 rule add pref 16000 fwmark 0x50065/0x5ffff iif lo lookup 1029
+    nc_mob() { ip rule "$1" pref 16000 fwmark 0x50065/0x5ffff iif lo lookup 1029; }
+    nc_rules() { { ip rule; ip -6 rule; } | grep '^50' | LC_ALL=C sort; }
+    nc_out3() { echo "$(nc_dev 1.1.1.1 mark 0xd0066) $(nc_dev 1.1.1.1 mark 0x90067) $(nc_dev 1.1.1.1 mark 0x10068)"; }
+    nc_calls() { : > "$RUN/nc.calls"; WGS_DUMPSYS="$FAKES/dumpsys-cnt" ctl status >/dev/null; grep -c . "$RUN/nc.calls"; }
+    nc_sec() { _s=$(cut -d. -f1 /proc/uptime); while [ "$(cut -d. -f1 /proc/uptime)" = "$_s" ]; do sleep 0.02; done; }   # a second has just begun
+    nc_age() { [ "$1" = 11 ] || nc_sec; sed -i "2s/.*/$(( $(cut -d. -f1 /proc/uptime) - $1 ))/" "$STATE/nets"; nc_calls; }
+    date +%s > "$STATE/fake_hs"; ctl up wg-NC-1 >/dev/null
+    nets="1028/default,1029/tunnel,1029/outside,1029/outside,1029/outside"
+    check "with a default network: status key nets" "$nets" "$(st nets)"
+    check "with a default network: mobile data in the tunnel (IPv6 blocked), the carrier's and the MMS network outside" "wgs0 blocked rmnet0 rmnet0 rmnet0" "$(nc_dev 1.1.1.1 mark 0x50065) $(nc_dev 2001:db8:5::1 mark 0x50065) $(nc_out3)"
+    rules=$(nc_rules)
+    check "same networks: no dumpsys call at the next ticks" "0 0" "$(nc_calls) $(nc_calls)"
+    ip rule add pref 16000 fwmark 0x10069/0x1ffff iif lo lookup 1029
+    check "a new network: one dumpsys call, none at the tick after it" "1 0" "$(nc_calls) $(nc_calls)"
+    check "not checked yet: asked again after 10 s (9, 10, 11 s)" "0 1 1" "$(nc_age 9) $(nc_age 10) $(nc_age 11)"
+    ip rule del pref 16000 fwmark 0x10069/0x1ffff
+    ctl status >/dev/null
+    # the default network goes, the others stay
+    ip rule del pref 31000; ctl status >/dev/null
+    check "B4: no default network: sockets bound to mobile data / to the Wi-Fi do not go around the tunnel" "safe safe" "$(nc_safe 1.1.1.1 mark 0x50065) $(nc_safe 1.1.1.1 mark 0x10064)"
+    check "B4: the same for IPv6" safe "$(nc_safe 2001:db8:5::1 mark 0x50065)"
+    check "no default network: the carrier's and the MMS network stay outside" "rmnet0 rmnet0 rmnet0" "$(nc_out3)"
+    check "no default network: the LAN of the Wi-Fi stays reachable for sockets bound to it" wlan0 "$(nc_dev 192.168.1.77 mark 0x10064)"
+    ctl status >/dev/null
+    check "B4: still so at the next tick, the others still outside" "safe safe rmnet0 rmnet0 rmnet0" "$(nc_safe 1.1.1.1 mark 0x50065) $(nc_safe 1.1.1.1 mark 0x10064) $(nc_out3)"
+    if [ "${WGS_UIDS:-}" = 1 ]; then
+        check "no default network: Android's own check stays on the network it is for" "rmnet0 wlan0" "$(nc_dev 1.1.1.1 mark 0x50065 uid 1073) $(nc_dev 1.1.1.1 mark 0x10064 uid 1073)"
+    else
+        echo "  skip Android's own check (no --map-auto)"
+    fi
+    # the tunnel cannot be built, "block on errors" on: blocked the same way
+    ctl set ks_error 1 >/dev/null; mv "$WGS_DATA/tunnels/wg-NC-1.conf" "$RUN/nc.conf"; ctl status >/dev/null
+    check "B4: no default network, tunnel error with the kill switch on errors: bound sockets do not go around" "error safe" "$(st state) $(nc_safe 1.1.1.1 mark 0x50065)"
+    mv "$RUN/nc.conf" "$WGS_DATA/tunnels/wg-NC-1.conf"; ctl set ks_error 0 >/dev/null
+    # one of them goes while there is no default network
+    nc_mob del; ctl status >/dev/null
+    check "no default network: a network that is gone leaves no rule (IPv4, IPv6)" "0 0" "$(ip rule | grep -c '^50.*fwmark 0x65/') $(ip -6 rule | grep -c '^50.*fwmark 0x65/')"
+    nc_mob add; ip rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1028; ctl status >/dev/null
+    check "the default network back: the same rules and nets as before" "yes $nets" "$([ "$(nc_rules)" = "$rules" ] && echo yes || echo no) $(st nets)"
+    # kill switch off, no handshake: nothing is captured
+    ctl down >/dev/null; ip rule del pref 31000; echo 0 > "$STATE/fake_hs"
+    ctl set killswitch 0 >/dev/null; ctl up wg-NC-1 >/dev/null
+    check "no default network, kill switch off, tunnel not up: no capture" "handshaking 0 rmnet0 wlan0" "$(st state) $(ip rule | grep -c '^502') $(nc_dev 1.1.1.1 mark 0x50065) $(nc_dev 1.1.1.1 mark 0x10064)"
+    ctl set killswitch 1 >/dev/null
+
+    # no network at all, then netd creates the first ones; Android makes none the default yet
+    ip rule del pref 16000 fwmark 0x10064/0x1ffff; nc_mob del; ip rule del pref 16000 fwmark 0x10068/0x1ffff
+    ctl status >/dev/null
+    nc_wd; n=$(nc_n)
+    printf 'rule add pref 16000 fwmark %s iif lo lookup %s\n' 0x10064/0x1ffff 1028 0x10068/0x1ffff 1029 | ip -batch -
+    b=no; _n=0; while [ "$_n" -lt 50 ]; do ip rule | grep -q '^5022:.*fwmark 0x64/0xffff' && { b=yes; break; }; sleep 0.02; _n=$((_n + 1)); done
+    _n=0; while [ "$(nc_n)" = "$n" ] && [ "$_n" -lt 40 ]; do sleep 0.1; _n=$((_n + 1)); done
+    check "the first network, not the default one yet: captured at once by the network watch, then a tick" "yes 1" "$b $(( $(nc_n) - n ))"
+    check "B4: the first network after that tick: a socket bound to it does not go around the tunnel" safe "$(nc_safe 1.1.1.1 mark 0x10064)"
+    check "the MMS network next to it is let go by that tick" rmnet0 "$(nc_dev 1.1.1.1 mark 0x10068)"
+    out=$(WGS_FAST=0 WGS_TICK=60 ctl restart); nc_w=$(cat "$STATE/watchdog.pid" 2>/dev/null)
+    check "B4: the same after a restart" "1 safe" "$(echo "$out" | kv restarted) $(nc_safe 1.1.1.1 mark 0x10064)"
+    _n=0; while [ ! -s "$STATE/monitor.pid" ] && [ "$_n" -lt 50 ]; do sleep 0.1; _n=$((_n + 1)); done; sleep 0.3
+    ip rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1028
+    check "it becomes the default network: the tunnel uses it at once" yes "$(nc_follow wlan0 25)"
+    _n=0; while [ "$(st default_net)" = "" ] && [ "$_n" -lt 20 ]; do sleep 0.1; _n=$((_n + 1)); done
+    check "it is the default network: rule 5021 for it, no 5022, bound sockets in the tunnel" "1 0 wgs0" "$(ip rule | grep -c '^5021:.*fwmark 0x64/') $(ip rule | grep -c '^5022:.*fwmark 0x64/') $(nc_dev 1.1.1.1 mark 0x10064)"
+    kill "$nc_w" "$nc_t" 2>/dev/null; b=$(nc_gone "$nc_w")
+
+    # the watchdogs that ran next to all this
+    wait "$nc_b1" "$nc_b2" "$nc_b3"
+    set -- $(nc_out plain gaps)
+    check "no network change: 2 s to the second tick after the start, then 10 s" "yes yes" "$(nc_in "${1:-}" 19 35) $(nc_in "${2:-}" 99 120)"
+    set -- $(nc_out heal gaps)
+    check "a recovery under way: a tick every 2 s" "restart 1/2 yes yes" "$(nc_out heal recover) $(nc_in "${1:-}" 19 35) $(nc_in "${2:-}" 19 35)"
+    check "the lock held for 5 s, no network change: no tick, still the holder's, no busy loop" "0 holder yes" "$(nc_out hold held) $(nc_in "$(nc_out hold cpu)" 0 49)"
+    check "the lock free again after 5 s: a tick within 3.5 s" yes "$(nc_in "$(nc_out hold next)" 0 35)"
+
+    # the fake network as it was
+    ctl down >/dev/null
+    for m in 0xd0066/0xdffff 0x90067/0x9ffff 0x10068/0x1ffff; do ip rule del pref 16000 fwmark $m; done
+    ip -6 rule del pref 16000; ip link del rmnet0
+    sed -i '/^1029 /d' "$WGS_RT_TABLES"; cp "$RUN/nc.networks" "$RUN/networks"
+    rm -rf "$RUN"/nc-* "$RUN"/nc.* "$FAKES"/nc-* "$FAKES"/dumpsys-slow "$FAKES"/dumpsys-cnt "$FAKES/getprop-off"
+    set --
+fi
+
 if want basic; then
     echo "basic: import, up, handshake, kill switch, down"
     reset_state
@@ -1182,7 +1430,11 @@ except OSError:
         check "LAN DNS on, kill switch off, tunnel up: the same" "up none none none" "$(st state) $(q3)"
         n0=$("$IP6R" -w -t filter -S | md5sum)
         r6ctl status >/dev/null; r6ctl status >/dev/null
-        check "stable: nothing rebuilt by the next ticks, no warning" "$n0 0" "$("$IP6R" -w -t filter -S | md5sum) $(grep -c WARN "$WGS_DATA/logs/wg-shield.log")"
+        if [ "${WGS_UIDS:-}" = 1 ]; then
+            check "stable: nothing rebuilt by the next ticks, no warning" "$n0 0" "$("$IP6R" -w -t filter -S | md5sum) $(grep -c WARN "$WGS_DATA/logs/wg-shield.log")"
+        else
+            check "stable: nothing rebuilt by the next ticks, no warning but the one about the uidrange rules refused here (no --map-auto)" "$n0 0 0 " "$("$IP6R" -w -t filter -S | md5sum) $(grep WARN "$WGS_DATA/logs/wg-shield.log" | grep -vc ' rules check: ') $(rules_warns) $(rules_lack)"
+        fi
         # the tunnel stops answering: the network's resolvers again (as for IPv4)
         echo $(( $(date +%s) - 600 )) > "$STATE/fake_hs"
         r6ctl status >/dev/null
@@ -1644,7 +1896,9 @@ EOF
     WGS_BB="$FAKES/bb" ctl up wg-HO-1 >/dev/null
     check "Cloudflare first; the second resolver answers" "1.1.1.1 1.0.0.1" "$(cut -d'|' -f1 "$RL" | tr '\n' ' ' | sed 's/ $//')"
     check "the tunnel is up on the address from the lookup" "up 203.0.113.80:51820" "$(st state) $(st endpoint)"
-    check "rule 5001: root's DNS query to the resolver only" "from all to 1.1.1.1 iif lo uidrange 0-0 dport 53 lookup 1028" "$(sed -n 1p "$RL" | cut -d'|' -f2)"
+    # the parts of the first rule 5001 noted ("-": not in it); other selectors may stand next to them
+    r5001() { for k in "$@"; do sed -n 1p "$RL" | cut -d'|' -f2 | awk -v k="$k" '{ v = "-"; for (i = 1; i < NF; i++) if ($i == k) v = $(i + 1); sub(/\/32$/, "", v); printf "%s %s ", k, v }'; done | sed 's/ $//'; }
+    check "rule 5001: root's DNS query to the resolver only" "to 1.1.1.1 uidrange 0-0 dport 53 lookup 1028" "$(r5001 to uidrange dport lookup)"
     # the tunnel stops answering while it captures traffic: the name is looked up again
     : > "$RL"
     echo 0 > "$STATE/resolved_at"; echo $(( $(date +%s) - 600 )) > "$STATE/fake_hs"
@@ -1661,7 +1915,7 @@ EOF
         printf '#!/bin/sh\ncase "$*" in *"pref 5001"*"%s"*) exit 2 ;; esac\nexec "%s" "$@"\n' "$v" "$REALIP" > "$FAKES/ip-no$v"; chmod 755 "$FAKES/ip-no$v"
         ctl down >/dev/null; : > "$RL"; date +%s > "$STATE/fake_hs"
         WGS_IP="$FAKES/ip-no$v" WGS_BB="$FAKES/bb" ctl up wg-HO-1 >/dev/null
-        check "ip without $v in rules: looked up, $( [ "$v" = dport ] && echo 'uid only' || echo 'as before')" "up $( [ "$v" = dport ] && echo 'from all to 1.1.1.1 iif lo uidrange 0-0 lookup 1028' || echo 'from all to 1.1.1.1 iif lo lookup 1028')" "$(st state) $(sed -n 1p "$RL" | cut -d'|' -f2)"
+        check "ip without $v in rules: looked up, $( [ "$v" = dport ] && echo 'uid only' || echo 'as before')" "up to 1.1.1.1 $v - lookup 1028$( [ "$v" = dport ] && echo ' uidrange 0-0')" "$(st state) $(r5001 to "$v" lookup $( [ "$v" = dport ] && echo uidrange))"
     done
     # an answer whose first dotted token after "Name:" is no address (busybox
     # 1.35 prints an A reply that holds an AAAA record and a CNAME to a name of
@@ -2259,6 +2513,272 @@ EOF
     fi
 fi
 
+if want kslookup; then
+    echo "kslookup: a host-name server is looked up behind the kill switch; the lookup's way out (rule 5001) takes no app's DNS along"
+    reset_state; rm -rf "$WGS_IPT_DIR"; rm -f "$RUN/wifi_status"
+    KL="$RUN/kl.log"; KLM="$RUN/kl.mode"; KLD="$RUN/kl.dns"; rm -f "$KL" "$KLD"
+    echo 0 > "$WGS_PROC6/all/disable_ipv6"           # the phone has IPv6, the Wi-Fi too
+    ip -6 addr add 2001:db8:1::50/64 dev wlan0 nodad 2>/dev/null
+    ip -6 route add 2001:db8:1::/64 dev wlan0 table 1028 2>/dev/null
+    ip -6 route add default via 2001:db8:1::1 dev wlan0 table 1028 2>/dev/null
+    ip -6 rule add pref 16000 fwmark 0x10064/0x1ffff iif lo lookup 1028
+    ip -6 rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1028
+    ip -6 rule add pref 32000 unreachable
+    # where traffic goes now, a word each: IPv4 of an app, IPv4 of a socket
+    # bound to the network, the same two for IPv6
+    cat > "$FAKES/kl-ways" <<EOF
+#!/bin/sh
+w() { case "\$("$REALIP" "\$@" 2>&1 | head -n 1)" in *"dev wgs0"*) printf 'wgs0 ' ;; *"dev wlan0"*) printf 'wlan0 ' ;; *) printf 'blocked ' ;; esac; }
+case "\$1" in
+    app) w route get 198.51.100.7; w route get 198.51.100.7 mark 0x10064; w -6 route get 2001:db8:f::7; w -6 route get 2001:db8:f::7 mark 0x10064 ;;
+    lan) w route get 192.168.1.9; w route get 192.168.1.9 mark 0x10064; w -6 route get 2001:db8:1::9; w -6 route get 2001:db8:1::9 mark 0x10064 ;;
+    own) w route get "\$2" uid 0 ipproto udp dport 53 ;;
+    uid) w route get 198.51.100.7 mark 0x10064 uid "\$2"; w -6 route get 2001:db8:f::7 mark 0x10064 uid "\$2" ;;
+    dns) w route get "\$2" mark 0x10064 uid 10000 ipproto udp dport 53 ;;
+esac
+EOF
+    # the root manager's busybox: nslookup notes, while it runs,
+    # "resolver|app|LAN|its own query|capture rules|Android's check, login page|an app's own DNS query to the resolver|"
+    # and answers as kl.mode says: ok, none (no such name), late (stopped by timeout), 2nd (only 1.0.0.1 answers)
+    cat > "$FAKES/kl-bb" <<EOF
+#!/bin/sh
+case "\$1" in timeout) shift 2; exec "\$@" ;; nslookup) ;; *) exit 127 ;; esac
+k="$FAKES/kl-ways"
+echo "\$3|\$("\$k" app)|\$("\$k" lan)|\$("\$k" own "\$3")|\$({ "$REALIP" rule; "$REALIP" -6 rule; } | grep -c '^502[0-2]:')|\$("\$k" uid 1073)\$("\$k" uid 10050)|\$("\$k" dns "\$3")|" >> "$KL"
+[ -f "$KLD" ] && "$FAKES/kl-appdns"
+m=\$(cat "$KLM"); [ "\$m" = 2nd ] && { [ "\$3" = 1.0.0.1 ] && m=ok || m=late; }
+case "\$m" in none) exit 1 ;; late) exit 143 ;; esac
+printf 'Server:\t\t%s\nAddress:\t%s:53\n\nName:\t%s\nAddress: 203.0.113.80\n' "\$3" "\$3" "\$2"
+EOF
+    # ip as with a VPN app connected (netd's rule for its apps)
+    cat > "$FAKES/kl-ipvpn" <<EOF
+#!/bin/sh
+"$REALIP" "\$@"; rc=\$?
+case "\$*" in rule|"-4 rule"|"rule show"|"rule list") echo "13000:	from all fwmark 0x0/0x20000 iif lo uidrange 0-99999 lookup 1050" ;; esac
+exit \$rc
+EOF
+    printf '#!/bin/sh\necho x >> "%s"\nexec "%s" "$@"\n' "$RUN/kl.dumps" "$FAKES/dumpsys" > "$FAKES/kl-dumpsys"
+    chmod 755 "$FAKES"/kl-*
+    export WGS_BB="$FAKES/kl-bb"
+    kl_f() { cut -d'|' -f"$1" "$KL" | sort -u | tr '\n' ';' | sed 's/ *;$//; s/ *;/;/g'; }   # field N of all lookups noted
+    kl_now() { "$FAKES/kl-ways" app | sed 's/ $//'; }
+    # "lookups ran, how many of them had a direct way out for apps"
+    kl_leaks() { echo "$([ -s "$KL" ] && echo looked-up || echo no-lookup) $(cut -d'|' -f2 "$KL" | grep -c wlan0)"; }
+    # the next ticks until the name was looked up (at most 3: a repair may set the rules in one tick and look up in the next)
+    kl_more() { local n; for n in 1 2 3; do [ -s "$KL" ] && break; ctl status >/dev/null; done; }
+    kl_tick() { : > "$KL"; kl_more; }
+    kl_left() { echo "$({ ip rule; ip -6 rule; } | grep -c '^50[0-9][0-9]:')$(ip route show table 51820 2>/dev/null; ip -6 route show table 51820 2>/dev/null) $(ip link show wgs0 >/dev/null 2>&1 && echo wgs0 || echo no-wgs0)"; }
+    kl_mono() { cut -d. -f1 /proc/uptime; }
+    # the phone starts again: the kernel's rules, table and link of ours are gone
+    kl_reboot() {
+        local p f
+        for p in 5000 5001 5010 5011 5012 5013 5014 5015 5016 5020 5021 5022; do for f in -4 -6; do while ip $f rule del pref $p 2>/dev/null; do :; done; done; done
+        ip route flush table 51820 2>/dev/null; ip -6 route flush table 51820 2>/dev/null; ip link del wgs0 2>/dev/null
+        $TSH "$MOD/post-fs-data.sh" >/dev/null 2>&1
+    }
+    kl_wifi() {
+        printf '%s\n' "==== ClientModeManager instance: ConcreteClientModeManager{id=7 iface=wlan0 role=ROLE_CLIENT_PRIMARY} ====" "Wifi is connected to \"$1\"" "WifiInfo: SSID: \"$1\"" > "$RUN/wifi_status"
+    }
+    conf "$WGS_DL/wg-KL-1.conf" vpn.example.com:51820; ctl import wg-KL-1.conf >/dev/null
+    conf "$WGS_DL/wg-KL-2.conf" 203.0.113.82:51820; ctl import wg-KL-2.conf >/dev/null
+
+    # ---- B1: the tunnel comes back by itself or is switched on
+    echo ok > "$KLM"; date +%s > "$STATE/fake_hs"
+    : > "$KL"; ctl up wg-KL-1 >/dev/null; kl_more
+    check "B1 bug: kill switch on, switched on from off: no direct way out during the lookup" "looked-up 0" "$(kl_leaks)"
+    check "B1 keep: switched on: the answer is used, IPv4 through the tunnel, IPv6 blocked" "up 203.0.113.80:51820 wgs0 wgs0 blocked blocked" "$(st state) $(st endpoint) $(kl_now)"
+    : > "$KL"; ctl pause 5 >/dev/null; ctl status >/dev/null
+    b="$(st state) $(grep -c . "$KL") $(kl_left) $(kl_now)"
+    echo $(( $(kl_mono) + 4 )) > "$STATE/pause_until"; ctl status >/dev/null
+    check "B1 keep: paused, also in its last seconds: no lookup, nothing of ours left, direct" "paused 0 0 no-wgs0 wlan0 wlan0 wlan0 wlan0|paused 0 0 no-wgs0" "$b|$(st state) $(grep -c . "$KL") $(kl_left)"
+    kl_mono > "$STATE/pause_until"; kl_tick
+    check "B1 bug: the pause ends this second: no direct way out during the lookup" "looked-up 0" "$(kl_leaks)"
+    check "B1 keep: pause over: LAN local and the lookup's own query on the network meanwhile" "wlan0 wlan0 wlan0 wlan0|wlan0" "$(kl_f 3)|$(kl_f 4)"
+    if [ "${WGS_UIDS:-0}" = 1 ]; then
+        check "B1 keep: pause over: Android's check and the login page on their network meanwhile" "wlan0 wlan0 wlan0 wlan0" "$(kl_f 6)"
+    else
+        echo "  skip Android's check and login page during the lookup (no --map-auto)"
+    fi
+    check "B1 keep: pause over: up on the address of the answer" "up 203.0.113.80:51820 wgs0 wgs0 blocked blocked" "$(st state) $(st endpoint) $(kl_now)"
+    # no resolver answers (a hotel Wi-Fi before its login page): three lookups, up to 18 s
+    ctl pause 5 >/dev/null; echo late > "$KLM"; echo $(( $(kl_mono) - 1 )) > "$STATE/pause_until"; kl_tick
+    check "B1 bug: pause over, no resolver answers: no direct way out during any of the lookups" "looked-up 0" "$(kl_leaks)"
+    kl_rules() { "$REALIP" "$1" rule | sed -n 's/^\(50[0-9][0-9]\):.* \(lookup [0-9]*\|unreachable\).*/\1 \2/p' | sed 's/lookup //' | grep -v '^5014' | tr '\n' ',' | sed 's/,$//'; }
+    check "B1 keep: after the failed lookup: state, blocked, no rule 5000 / 5001, the rules as ever" \
+        "handshaking resolving blocked blocked blocked blocked|5010 97,5012 1028,5020 51820,5021 51820|5010 97,5012 1028,5020 unreachable,5021 unreachable" "$(st state) $(st reason) $(kl_now)|$(kl_rules -4)|$(kl_rules -6)"
+    # the next round, the capture rules in from before
+    kl_tick
+    check "B1 keep: the next lookups, capture rules set: they reach every resolver on the network, apps blocked, LAN local" \
+        "1.1.1.1 1.0.0.1 8.8.8.8|blocked blocked blocked blocked|wlan0 wlan0 wlan0 wlan0|wlan0" "$(cut -d'|' -f1 "$KL" | head -n 3 | tr '\n' ' ' | sed 's/ $//')|$(kl_f 2)|$(kl_f 3)|$(kl_f 4)"
+    # what the module noted about its rules is lost, and a rule with it
+    rm -f "$STATE/rules.want" "$STATE/rules.key" "$STATE/rules.sig"; ip rule del pref 5020; ctl status >/dev/null
+    check "B1 keep: noted rules lost while the name is not found: blocked again after the tick" "resolving blocked blocked blocked blocked" "$(st reason) $(kl_now)"
+    echo 2nd > "$KLM"; ctl status >/dev/null
+    check "B1 keep: a late answer of the second resolver is used" "up 203.0.113.80:51820 wgs0 wgs0 blocked blocked" "$(st state) $(st endpoint) $(kl_now)"
+    echo ok > "$KLM"
+    # a trusted Wi-Fi is left
+    kl_wifi "Home Net"; : > "$KL"; ctl trust add 'Home Net' >/dev/null
+    check "B1 keep: trusted Wi-Fi: no lookup, nothing of ours left" "trusted_wifi 0 0 no-wgs0" "$(st reason) $(grep -c . "$KL") $(kl_left)"
+    kl_wifi "Other Net"; kl_tick
+    check "B1 bug: trusted Wi-Fi left: no direct way out during the lookup" "looked-up 0" "$(kl_leaks)"
+    ctl trust del 'Home Net' >/dev/null; rm -f "$RUN/wifi_status"
+    # a VPN app disconnects
+    : > "$KL"; WGS_IP="$FAKES/kl-ipvpn" ctl status >/dev/null
+    check "B1 keep: VPN app connected: no lookup, nothing of ours left" "android_vpn 0 0 no-wgs0" "$(st reason) $(grep -c . "$KL") $(kl_left)"
+    kl_tick
+    check "B1 bug: VPN app disconnected: no direct way out during the lookup" "looked-up 0" "$(kl_leaks)"
+    # a restart while on, the network there at the first tick
+    kl_reboot
+    b="$([ -f "$STATE/loaded" ] && echo loaded || echo not-loaded) $(kl_now)"
+    kl_tick
+    check "B1 bug: restart: no direct way out during the lookup, also for sockets bound to the network" "not-loaded looked-up 0" "${b%% *} $(kl_leaks)"
+    check "B1 keep: restart: unbound traffic held before the first tick and during the lookup" "blocked blocked|0" "$(echo "$b" | cut -d' ' -f2,4)|$(cut -d'|' -f2 "$KL" | awk '$1 == "wlan0" || $3 == "wlan0"' | grep -c .)"
+    # from a tunnel with an address to the host-name one: the rules stay
+    ctl up wg-KL-2 >/dev/null; : > "$KL"; ctl up wg-KL-1 >/dev/null; kl_more
+    check "B1 keep: switched over from another tunnel: no direct way out during the lookup" "looked-up 0 up" "$(kl_leaks) $(st state)"
+    # no default network: nothing to ask
+    ctl down >/dev/null
+    check "B1 keep: off: nothing of ours left" "off 0 no-wgs0" "$(st state) $(kl_left)"
+    ip rule del pref 31000; ip rule del pref 16000; : > "$KL"; ctl up wg-KL-1 >/dev/null
+    b="$(st state) $(st reason) $(grep -c . "$KL") $(route_of)"
+    ip rule add pref 16000 fwmark 0x10064/0x1ffff iif lo lookup 1028; ip rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1028
+    kl_tick
+    check "B1 keep: no default network: no lookup, blocked; the network comes: looked up, up" "handshaking no_network 0 blocked|looked-up up" "$b|$(kl_leaks | cut -d' ' -f1) $(st state)"
+    # kill switch off: direct meanwhile, as the user chose
+    ctl set killswitch 0 >/dev/null; ctl pause 5 >/dev/null
+    echo none > "$KLM"; kl_mono > "$STATE/pause_until"; kl_tick; ctl status >/dev/null
+    check "B1 keep: kill switch off: direct during the lookups and after a failed one, no capture rule" "wlan0 wlan0 wlan0 wlan0|0|wlan0|resolving wlan0 wlan0 wlan0 wlan0" "$(kl_f 2)|$(kl_f 5)|$(kl_f 4)|$(st reason) $(kl_now)"
+    ctl down >/dev/null; ctl set killswitch 1 >/dev/null; echo ok > "$KLM"
+
+    # what wg is given, and when: the module's real path (no fake link), an ip
+    # that makes "type wireguard" a veth and a wg that notes setconf
+    KLS="$RUN/kl.steps"; rm -f "$KLS"
+    cat > "$FAKES/kl-ipwg" <<EOF
+#!/bin/sh
+c=\$("$REALIP" rule | grep -c '^502[0-2]:'); [ "\$c" = 0 ] || c=capture
+case "\$*" in
+    "link add wgs0 "*) echo "link \$c" ;; *"rule add pref 5000 "*) echo "5000 \$c" ;;
+    "addr flush dev wgs0") echo "addr \$c" ;; "link set wgs0 mtu "*" up") echo "up \$c" ;;
+esac >> "$KLS"
+for x do shift; case "\$x" in wireguard) x=veth ;; esac; set -- "\$@" "\$x"; done
+exec "$REALIP" "\$@"
+EOF
+    cat > "$FAKES/kl-wg" <<EOF
+#!/bin/sh
+case "\$1 \$3" in
+    "setconf "*) echo "setconf \$(sed -n 's/^Endpoint *= *//p' "\$3") 5000:\$("$REALIP" rule | sed -n 's/^5000:.* to \([0-9.]*\) .*/\1/p')" >> "$KLS" ;;
+    *" latest-handshakes") echo "BBBB	\$(date +%s)" ;;
+esac
+EOF
+    chmod 755 "$FAKES/kl-ipwg" "$FAKES/kl-wg"
+    kl_real() { ( unset WGS_LINKTYPE; WGS_IP="$FAKES/kl-ipwg" WGS_WG="$FAKES/kl-wg" WGS_DUMPSYS="$FAKES/kl-dumpsys" ctl "$@" >/dev/null 2>&1 ); }
+    kl_real up wg-KL-1; kl_real status
+    check "B1 keep: host name: wg is given the looked-up address, its rule 5000 is there before, one setconf" "setconf 203.0.113.80:51820 5000:203.0.113.80 up" "$(grep '^setconf' "$KLS") $(st state)"
+    kl_real pause 5; kl_mono > "$STATE/pause_until"; rm -f "$KLS"; kl_real status; kl_real status
+    check "B1 keep: host name, pause over: the same" "setconf 203.0.113.80:51820 5000:203.0.113.80 up" "$(grep '^setconf' "$KLS") $(st state)"
+    kl_real up wg-KL-2; kl_real pause 5; kl_mono > "$STATE/pause_until"; rm -f "$KLS"; : > "$KL"; kl_real status
+    check "B1 keep: a server given as address, pause over: the steps in their order, capture after them, no lookup" \
+        "link 0,5000 0,setconf 203.0.113.82:51820 5000:203.0.113.82,addr 0,up 0|0|up wgs0 wgs0 blocked blocked" "$(sed '/^up/q' "$KLS" | tr '\n' ',' | sed 's/,$//')|$(grep -c . "$KL")|$(st state) $(kl_now)"
+    check "B1 keep: a server given as address: the rules as ever" "5000 1028,5010 97,5012 1028,5020 51820,5021 51820|5010 97,5012 1028,5020 unreachable,5021 unreachable" "$(kl_rules -4)|$(kl_rules -6)"
+    : > "$RUN/kl.dumps"; kl_real status; kl_real status
+    b=$(grep -c . "$RUN/kl.dumps"); kl_real up wg-KL-1; kl_real status; : > "$RUN/kl.dumps"; kl_real status; kl_real status
+    check "B1 keep: next ticks (address, host name): dumpsys not called" "0 0" "$b $(grep -c . "$RUN/kl.dumps")"
+    kl_real down
+
+    # ---- B2: an app's DNS while the lookup's rule 5001 is there
+    # a rule 5001 left by a killed lookup goes with pause and off too
+    for n in pause down; do
+        ctl up wg-KL-2 >/dev/null
+        for a in 1.1.1.1 8.8.8.8; do ip rule add pref 5001 iif lo to $a/32 uidrange 0-0 lookup 1028; done
+        if [ "$n" = pause ]; then ctl pause 5 >/dev/null; else ctl down >/dev/null; fi
+        check "B2 keep: rules 5001 left by killed lookups are gone after $n" "0 no-wgs0" "$(kl_left)"
+    done
+    # the module's own lookup and an app's query to the resolver's own address, by what ip knows
+    for v in all nodport nouid neither; do
+        printf '#!/bin/sh\ncase "%s $*" in "nodport "*" dport "*|"neither "*" dport "*|"nouid "*"5001"*" uidrange "*|"neither "*"5001"*" uidrange "*) exit 255 ;; esac\nexec "%s" "$@"\n' "$v" "$REALIP" > "$FAKES/kl-ip"; chmod 755 "$FAKES/kl-ip"
+        ctl up wg-KL-1 >/dev/null; date +%s > "$STATE/fake_hs"; ctl status >/dev/null
+        echo $(( $(date +%s) - 600 )) > "$STATE/fake_hs"; echo 0 > "$STATE/resolved_at"; : > "$KL"
+        WGS_IP="$FAKES/kl-ip" ctl status >/dev/null
+        check "B2 keep: tunnel dead, ip knows $v: the lookup's own query on the network, no rule 5001 afterwards" "wlan0 0" "$(kl_f 4) $(ip rule | grep -c '^5001:')"
+        case "$v" in all|nodport)
+            if [ "${WGS_UIDS:-0}" = 1 ]; then check "B2 keep: ip knows $v: an app's own query to the resolver's address does not leave on the network" "looked-up 0" "$(kl_leaks | cut -d' ' -f1) $(kl_f 7 | grep -c wlan0)"
+            else echo "  skip an app's own query to the resolver, ip knows $v (no --map-auto)"; fi ;;
+        esac
+        date +%s > "$STATE/fake_hs"; ctl down >/dev/null
+    done
+    KLI=$(command -v iptables 2>/dev/null); KLIS=$(command -v iptables-save 2>/dev/null)
+    if [ -z "$KLI" ] || [ -z "$KLIS" ] || ! command -v python3 >/dev/null || ! "$KLI" -w -t nat -L -n >/dev/null 2>&1 || ! "$KLI" -w -t mangle -A POSTROUTING -o wlan0 -p udp --dport 53 -m comment --comment wgs-kl 2>/dev/null; then
+        echo "  skip app DNS during the lookup (no usable iptables nat/mangle or python3 in the namespace)"
+    else
+        # an app's query as netd sends it: marked with its network, to that
+        # network's resolver. The module's redirect sends it to the tunnel's
+        # DNS and the kernel routes it again, then without the socket's uid =
+        # as uid 0 (ip_route_me_harder), so "uidrange 0-0" matches on the phone
+        cat > "$FAKES/kl-appdns" <<'EOF'
+#!/bin/sh
+exec python3 -I -c 'import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_MARK", 36), 0x10064)
+try:
+    s.sendto(b"q", ("198.51.100.53", 53))
+except OSError:
+    pass'
+EOF
+        # that uid 0 is the kernel's, not this namespace's: rule 5001 goes in
+        # without "uidrange 0-0" here, which for this packet is what the phone
+        # does. KL_NODPORT=1: an ip without "dport", as Android's
+        cat > "$FAKES/kl-ip5001" <<EOF
+#!/bin/bash
+case " \$* " in *" rule "*" 5001 "*)
+    [ "\${KL_NODPORT:-}" = 1 ] && case " \$* " in *" dport "*) exit 255 ;; esac
+    a=" \$* "; set -- \${a/ uidrange 0-0 / } ;;
+esac
+exec "$REALIP" "\$@"
+EOF
+        chmod 755 "$FAKES/kl-appdns" "$FAKES/kl-ip5001"
+        kl_out() { "$KLI" -w -t mangle -L POSTROUTING -v -x -n | awk '/wgs-kl/ { print $1; exit }'; }
+        kl_dns() { WGS_IPT=$KLI WGS_IPTS=$KLIS WGS_IP="$FAKES/kl-ip5001" ctl "$@"; }
+        # packets that left on the Wi-Fi while CMD ran, an app asking during every lookup
+        kl_during() { local n; n=$(kl_out); : > "$KL"; : > "$KLD"; "$@" > "$RUN/kl.out" 2>&1; rm -f "$KLD"; echo "$([ -s "$KL" ] && echo looked-up || echo no-lookup) $(( $(kl_out) - n ))"; }
+        n=$(kl_out); "$FAKES/kl-appdns"
+        check "B2 keep: tunnel off: an app's query leaves on the Wi-Fi (the count works)" 1 "$(( $(kl_out) - n ))"
+        n=0; r1=""; r2=""; r3=""; k=0
+        for a in 1.1.1.1 1.0.0.1 8.8.8.8 10.2.0.1; do
+            n=$((n + 1)); conf "$WGS_DL/wg-KD-$n.conf" vpn.example.com:51820
+            sed -i "s/^DNS = .*/DNS = $a/" "$WGS_DL/wg-KD-$n.conf"; ctl import "wg-KD-$n.conf" >/dev/null
+            for v in 1 0; do
+                case "$a $v" in "1.1.1.1 0") ;; *" 0") continue ;; esac   # one with an ip that knows dport
+                echo ok > "$KLM"; date +%s > "$STATE/fake_hs"; kl_dns up "wg-KD-$n" >/dev/null; kl_dns status >/dev/null
+                b=$(kl_out); "$FAKES/kl-appdns"; k=$((k + $(kl_out) - b))
+                # the tunnel dies, no resolver answers: all three are asked
+                echo none > "$KLM"; echo $(( $(date +%s) - 600 )) > "$STATE/fake_hs"; echo 0 > "$STATE/resolved_at"
+                o=$(KL_NODPORT=$v kl_during kl_dns status)
+                b=$(kl_out); "$FAKES/kl-appdns"; k=$((k + $(kl_out) - b))
+                case "$a $v" in 10.*) r3="$r3$o " ;; *1) r1="$r1$o " ;; *) r2="$r2$o " ;; esac
+            done
+            [ "$n" = 1 ] || { kl_dns down >/dev/null; ctl remove "wg-KD-$n" >/dev/null; }
+        done
+        check "B2 bug: tunnel dead, DNS = 1.1.1.1 / 1.0.0.1 / 8.8.8.8, ip without dport: app queries leaving on the Wi-Fi during the lookups" "looked-up 0 looked-up 0 looked-up 0 " "$r1"
+        check "B2 keep: DNS = 1.1.1.1, ip that knows dport: no app query leaves during the lookups" "looked-up 0 " "$r2"
+        check "B2 keep: another DNS in the tunnel, ip without dport: no app query leaves during the lookups" "looked-up 0 " "$r3"
+        check "B2 keep: before and after the lookups no app query leaves on the Wi-Fi" 0 "$k"
+        # the tunnel works, the speed test looks its host-name server up
+        echo ok > "$KLM"; date +%s > "$STATE/fake_hs"; kl_dns up wg-KD-1 >/dev/null; kl_dns status >/dev/null
+        b="$(st state)"; o=$(KL_NODPORT=1 WGS_TEST_HS_MAX=1 kl_during kl_dns test KD)
+        check "B2 bug: tunnel up, speed test: app queries leaving on the Wi-Fi during its lookup" "up looked-up 0" "$b $o"
+        check "B2 keep: speed test: its lookup reached the resolver on the network and its answer is used, no rule 5001 left" "wlan0 1 0" "$(kl_f 4) $(grep -c '^r=203\.0\.113\.80|.*wg-KD-1' "$RUN/kl.out") $(ip rule | grep -c '^5001:')"
+        kl_dns down >/dev/null
+        "$KLI" -w -t mangle -D POSTROUTING -o wlan0 -p udp --dport 53 -m comment --comment wgs-kl
+    fi
+    ctl down >/dev/null 2>&1
+    rm -f "$FAKES"/kl-* "$RUN"/kl.* "$WGS_DL"/wg-K[LD]-[0-9].conf
+    ip -6 rule del pref 32000 unreachable; ip -6 rule del pref 31000; ip -6 rule del pref 16000
+    ip -6 route flush table 1028 2>/dev/null
+    ip -6 addr del 2001:db8:1::50/64 dev wlan0 2>/dev/null
+    echo 1 > "$WGS_PROC6/all/disable_ipv6"
+    export WGS_BB="${WGS_TEST_BB:-$RUN/no-busybox}"
+fi
+
 if want endpoint6; then
     echo "endpoint6: a literal IPv6 endpoint in brackets - import, rule 5000 in the IPv6 rules, switches, teardown"
     reset_state
@@ -2338,7 +2858,11 @@ EOF
     rm -f "$WGS_IPLOG"
     WGS_IP="$FAKES/ipo6" ctl up wg-ZZ-1 >/dev/null
     check "IPv4 -> IPv6 endpoint: the IPv4 rule gone before setconf, the IPv6 one there" "addr: 2001:db8::1 |2001:db8::1|" "$(grep '^addr' "$WGS_IPLOG" | tail -n 1)|$(e6)|$(e4)"
-    check "rules as wanted in both families (no rules-check warning)" 0 "$(grep -c 'rules check:' "$WGS_DATA/logs/wg-shield.log")"
+    if [ "${WGS_UIDS:-}" = 1 ]; then
+        check "rules as wanted in both families (no rules-check warning)" 0 "$(grep -c 'rules check:' "$WGS_DATA/logs/wg-shield.log")"
+    else
+        check "rules as wanted in both families but the uidrange rules refused here (no --map-auto)" "0 " "$(rules_warns) $(rules_lack)"
+    fi
     # the failed-address list of the recovery knows the server whatever the spelling
     check "recovery: both spellings are one server address" "2001:db8::1 2001:db8::1" "$($TSH -c '. "$WGS_MODDIR/sh/common.sh"; . "$WGS_MODDIR/sh/tunnels.sh"; . "$WGS_MODDIR/sh/net.sh"; echo "$(tun_ep_host wg-ZZ-1) $(tun_ep_host wg-ZZ-2)"')"
     # speed test: one measurement per server address, its own way out in the IPv6 rules
@@ -4566,6 +5090,331 @@ if want trust_wifi; then
     _w=0; while kill -0 "$wd" 2>/dev/null && [ "$_w" -lt 50 ]; do sleep 0.1; _w=$((_w + 1)); done
     m=$(cat "$STATE/monitor.pid" 2>/dev/null); [ -n "$m" ] && kill "$m" 2>/dev/null
     ctl down >/dev/null; rm -f "$RUN/wifi_status"
+fi
+
+if want tunfile; then
+    echo "tunfile: what wg / awg is given from a tunnel file, and what a switch leaves on wgs0 (app list, empty I2-I5, keepalive 0, MTU, AmneziaWG values)"
+    reset_state
+    # the real path of tunnel_ensure (setconf is called) on a veth. wg / awg
+    # read the file by the rules of config.c (wireguard-tools, amneziawg-tools):
+    # '#' starts a comment, a line is a section or "Key=value" with a known key
+    # and a value that is not empty and fits; anything else is refused, exit 1.
+    # What awg set stays on the link (its ifindex) until it is set again or the
+    # link goes, as in the kernel. A keepalive renews the handshake, without
+    # one it stays as old as it is
+    TF="$RUN/tf"; rm -rf "$TF"; mkdir -p "$TF/awgsys"; echo 3.1 > "$TF/awgsys/version"
+    cat > "$TF/wg" <<'EOF'
+#!/bin/sh
+D=${0%/*}; me=${0##*/}
+case "$1" in
+    setconf)
+        cp "$3" "$D/given.$2"
+        echo "$me $2 $(@IP@ rule | sed -n 's/^5000:.* to \([0-9.]*\) .*/\1/p' | tr '\n' ' ')" >> "$D/calls"
+        dev="$D/dev.$(@IP@ -o link show dev "$2" | cut -d: -f1)"; touch "$dev"
+        awk -v awg="$me" -v dev="$dev" -v kaf="$D/ka.$2" '
+            function num(v, max) { return v ~ /^[0-9]+$/ && v + 0 <= max }
+            function rng(v, max, a, n) { n = split(v, a, "-"); return n == 1 ? num(v, max) : (n == 2 && num(a[1], max) && num(a[2], max)) }
+            function key(v) { return length(v) == 44 && v ~ /^[A-Za-z0-9+\/]+=$/ }
+            BEGIN { while ((getline x < dev) > 0) { i = index(x, "="); have[substr(x, 1, i - 1)] = substr(x, i + 1) } close(dev) }
+            { sub(/#.*/, ""); raw = $0; gsub(/[ \t\r]/, ""); if ($0 == "") next; l = tolower($0) }
+            l == "[interface]" || l == "[peer]" { s = l; next }
+            {
+                i = index($0, "="); k = tolower(substr($0, 1, i - 1)); v = substr($0, i + 1); ok = 0
+                if (i > 1 && v != "") {
+                    if (s == "[interface]") {
+                        if (k == "privatekey") ok = key(v)
+                        else if (k == "listenport") ok = num(v, 65535)
+                        else if (k == "fwmark") ok = (tolower(v) == "off" || v ~ /^(0x[0-9a-fA-F]+|[0-9]+)$/)
+                        else if (awg == "awg") {
+                            if (k ~ /^(jc|jmin|jmax|s[1-4])$/) ok = num(v, 65535)
+                            else if (k ~ /^h[1-4]$/) ok = rng(v, 4294967295)
+                            else if (k == "headerprotectionkey") ok = key(v)
+                            # the spaces inside I1-I5 stay only when the line begins with the key
+                            else if (k ~ /^i[1-5]$/) { ok = 1; if (tolower(substr(raw, 1, 2)) == k) { v = raw; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t\r]+$/, "", v) } }
+                            if (ok) have[k] = v
+                        }
+                    } else if (s == "[peer]") {
+                        if (k == "publickey" || k == "presharedkey") ok = key(v)
+                        else if (k == "allowedips" || k == "endpoint") ok = 1
+                        else if (k == "persistentkeepalive") { ok = (tolower(v) == "off" || num(v, 65535) || (awg == "awg" && rng(v, 65535))); ka = v }
+                        else if (awg == "awg" && k == "advancedsecurity") ok = (tolower(v) ~ /^(on|off|0|1)$/)
+                    }
+                }
+                if (!ok) { printf "Line unrecognized: `%s\047\nConfiguration parsing error\n", $0 > "/dev/stderr"; bad = 1; exit 1 }
+            }
+            END {
+                if (bad) exit 1
+                print ka + 0 > kaf
+                printf "" > dev; for (k in have) print k "=" have[k] > dev
+            }' "$3" || exit 1
+        if [ "$(cat "$D/ka.$2")" -gt 0 ]; then date +%s > "$D/hs.$2"; else echo 0 > "$D/hs.$2"; fi ;;
+    show)
+        case "$3" in
+            latest-handshakes)
+                [ "$(cat "$D/ka.$2" 2>/dev/null || echo 0)" -gt 0 ] && echo $(( $(date +%s) - 30 )) > "$D/hs.$2"
+                printf 'BBBB=\t%s\n' "$(cat "$D/hs.$2" 2>/dev/null || echo 0)" ;;
+            transfer) printf 'BBBB=\t1000\t1000\n' ;;
+            peers) echo "BBBB=" ;;
+        esac ;;
+esac
+exit 0
+EOF
+    # ip: "type wireguard" is a veth; the changes to links are noted; while
+    # $TF/probe is there every change is followed by a look at where IPv4 and
+    # IPv6 (unbound or bound to the Wi-Fi) leave
+    cat > "$TF/ip" <<'EOF'
+#!/bin/sh
+D=${0%/*}
+case "$1 $2" in "link add"|"link del"|"link set") echo "$* | $(@IP@ rule | sed -n 's/^5000:.* to \([0-9.]*\) .*/\1/p' | tr '\n' ' ')" >> "$D/iplog" ;; esac
+all="$*"
+for x do shift; case "$x" in wireguard|amneziawg) x=veth ;; esac; set -- "$@" "$x"; done
+@IP@ "$@"; rc=$?
+[ -f "$D/probe" ] || exit $rc
+case " $all " in
+    *" add "*|*" del "*|*" set "*|*" replace "*|*" flush "*|*" -batch "*)
+        for a in "-6 route get 2001:db8::99" "-6 route get 2001:db8::99 mark 0x10064" "route get 192.0.2.99" "route get 192.0.2.99 mark 0x10064"; do
+            @IP@ $a 2>&1 | head -n 1 | grep -q 'dev wlan0' && echo "$a after: $all" >> "$D/leaks"
+        done
+        echo x >> "$D/probed" ;;
+esac
+exit $rc
+EOF
+    sed -i "s#@IP@#$REALIP#g" "$TF/wg" "$TF/ip"
+    cp "$TF/wg" "$TF/awg"; chmod 755 "$TF/wg" "$TF/awg" "$TF/ip"
+    # a busybox whose nslookup finds every name at 203.0.113.80
+    cat > "$TF/bb" <<'EOF'
+#!/bin/sh
+case "$1" in
+    timeout) shift 2; exec "$@" ;;
+    nslookup) printf 'Server:\t\t%s\nAddress:\t%s:53\n\nName:\t%s\nAddress: 203.0.113.80\n' "$3" "$3" "$2" ;;
+    *) exit 127 ;;
+esac
+EOF
+    chmod 755 "$TF/bb"
+    tf_ip0=$WGS_IP
+    unset WGS_LINKTYPE
+    export WGS_IP="$TF/ip" WGS_WG="$TF/wg" WGS_AWG="$TF/awg" WGS_AWG_SYS="$TF/awgsys"
+
+    K0=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+    AWGB='Jc = 4\nJmin = 40\nJmax = 70\nS1 = 50\nS2 = 60\nH1 = 11\nH2 = 12\nH3 = 13\nH4 = 14'
+    tf_conf() {  # tf_conf NAME LAST-OCTET [INTERFACE-LINES [PEER-LINES]] (\n between lines): the export, not imported
+        conf "$WGS_DL/$1.conf" "203.0.113.$2:51820"
+        [ -z "${3:-}" ] || sed -i "s/^DNS = .*/&\n$3/" "$WGS_DL/$1.conf"
+        [ -z "${4:-}" ] || printf "$4\n" >> "$WGS_DL/$1.conf"
+    }
+    tf_new() { tf_conf "$@"; ctl import "$1.conf" | head -n 1; }
+    tf_state() { echo "$(st state)$( [ -z "$(st reason)" ] || echo " ($(st reason))")"; }
+    tf_mtu() { "$REALIP" -o link show wgs0 2>/dev/null | sed -n 's/.* mtu \([0-9]*\) .*/\1/p'; }
+    tf_idx() { "$REALIP" -o link show dev wgs0 2>/dev/null | cut -d: -f1; }
+    tf_ka() { grep -i '^[[:space:]]*persistentkeepalive' "$TF/given.wgs0" | sed 's/[[:space:]]//g; s/#.*//; s/.*=//' | tr '\n' ' ' | sed 's/ $//'; }   # every keepalive wg was given
+    # what is set on wgs0, without what is the same as not set (0, H1-H4 = 1-4, no key)
+    tf_vals() { grep -vE "^((jc|jmin|jmax|s[1-4])=0|h1=1|h2=2|h3=3|h4=4|headerprotectionkey=$K0)\$" "$TF/dev.$(tf_idx)" | sort | tr '\n' ' '; }
+    tf_val() { tf_vals | tr ' ' '\n' | grep -E "^($1)=" | tr '\n' ' '; }
+    tf_v6of() { r=$("$REALIP" -6 route get 2001:db8::99 2>&1 | head -n 1); case "$r" in *"dev wgs0"*) echo wgs0 ;; *"dev wlan0"*) echo wlan0 ;; *) echo blocked ;; esac; }
+
+    # ---- B5: a line wg does not know, or one with nothing behind the "=" ----
+    out=$(tf_new wg-TF-1 11 'ExcludedApplications = com.example.bank, com.example.tv')
+    ctl up wg-TF-1 >/dev/null
+    check "app list (ExcludedApplications): the tunnel is up, apps go through it" "up wgs0" "$(tf_state) $(route_of)"
+    check "app list (ExcludedApplications): the import says it is not used" 1 "$(echo "$out" | grep -ciE 'notes=.*ignored:[a-z,]*excludedapplications')"
+    out=$(tf_new wg-TF-2 12 'includedapplications=com.example.mail\nTable = off')
+    ctl up wg-TF-2 >/dev/null
+    check "app list (IncludedApplications, small letters, no spaces): up, through the tunnel" "up wgs0" "$(tf_state) $(route_of)"
+    check "app list (IncludedApplications) beside Table: the import names both" "1 1" "$(echo "$out" | grep -ciE 'notes=.*ignored:[a-z,]*includedapplications') $(echo "$out" | grep -ciE 'notes=.*ignored:[a-z,]*table')"
+    # a file that lies in tunnels/ already, from an import by an earlier version
+    ctl down >/dev/null
+    tf_conf wg-TF-3 13 'ExcludedApplications = com.example.bank' 'PersistentKeepalive = 25'
+    ( umask 077; cp "$WGS_DL/wg-TF-3.conf" "$WGS_DATA/tunnels/" )
+    ctl up wg-TF-3 >/dev/null
+    check "app list in a file imported earlier: up, through the tunnel" "up wgs0" "$(tf_state) $(route_of)"
+    ctl down >/dev/null
+    ctl remove wg-TF-1 >/dev/null; ctl remove wg-TF-2 >/dev/null
+    : > "$TF/calls"
+    WGS_TEST_HS_MAX=2 ctl test TF >/dev/null 2>&1
+    check "app list: the speed test's file is taken by wg too" "1 0" "$(grep -c '^wg wgt0' "$TF/calls") $(grep -c 'speed test: wg setconf (wg-TF-3)' "$WGS_DATA/logs/wg-shield.log")"
+
+    I1='I1 = <b 0x01> <r 8>'
+    out=$(tf_new wg-TF-4 14 "$AWGB\n$I1\nI2 = \nI3 =\nI4=\nI5 =   # none")
+    check "empty I2-I5: imported as AmneziaWG" 1 "$(echo "$out" | grep -c '^imported=wg-TF-4 .*type=amneziawg')"
+    ctl up wg-TF-4 >/dev/null
+    check "empty I2-I5: the tunnel is up, apps go through it" "up amneziawg wgs0" "$(tf_state) $(st type) $(route_of)"
+    check "empty I2-I5: I1 is on wgs0 with its spaces, no I2-I5" "i1=<b 0x01> <r 8>" "$(grep '^i[1-5]=' "$TF/dev.$(tf_idx)" 2>/dev/null)"
+    tf_conf wg-TF-5 15 "$AWGB\n$I1\nI2 = \nExcludedApplications = com.example.bank"
+    sed -i 's/$/\r/' "$WGS_DL/wg-TF-5.conf"
+    ctl import wg-TF-5.conf >/dev/null; ctl up wg-TF-5 >/dev/null
+    check "AmneziaWG, line ends CR LF, an empty I2 and an app list: up, through the tunnel" "up wgs0" "$(tf_state) $(route_of)"
+    check "a file whose only AmneziaWG line is an empty I1 stays an AmneziaWG tunnel" 1 "$(tf_new wg-TF-6 16 'I1 = ' | grep -c '^imported=wg-TF-6 .*type=amneziawg')"
+
+    # every other line: as it is in the file
+    cat > "$TF/all.want" <<EOF
+# home, all keys
+[Interface]
+PrivateKey = $K0
+ListenPort = 51821 # fixed
+FwMark = 0x20
+Jc = 4
+Jmin=40
+Jmax = 70
+S1 = 50
+S2 = 60
+S3 = 20
+S4 = 16
+H1 = 100-200
+H2 = 12
+H3 = 13
+H4 = 14
+I1 = <b 0x0102> <r 8>  <t>
+I2 = <r 16> <c>
+I3 = <b 0x03>
+I4 = <b 0x04> <rc 4>
+I5 = <rd 5> <b 0x05>
+HeaderProtectionKey = CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=
+[Peer]
+# the server
+PublicKey = BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+PresharedKey = DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD=
+AllowedIPs = 0.0.0.0/0
+Endpoint = 203.0.113.17:51820
+PersistentKeepalive = 20-30
+AdvancedSecurity = on
+EOF
+    # the export: Address, DNS, MTU, Table and PostUp in between, I1 and Jc indented, a ; line, CR LF
+    sed 's/^FwMark.*/&\nAddress = 10.2.0.2\/32\nDNS = 10.2.0.1\nMTU = 1400\nTable = off\nPostUp = true\n; an old line/; s/^I1 /  &/; s/^Jc /\t&/; s/^\[Peer\]/\n&/; s/$/\r/' "$TF/all.want" > "$WGS_DL/wg-TF-7.conf"
+    out=$(ctl import wg-TF-7.conf | head -n 1); ctl up wg-TF-7 >/dev/null
+    check "every key wg / awg knows reaches it as written (I1-I5 at column 0 with their spaces, the comments, no CR)" "" "$(grep . "$TF/given.wgs0" | diff "$TF/all.want" - 2>&1)"
+    check "that tunnel is up; the import names Table and PostUp as ignored" "up 1" "$(tf_state) $(echo "$out" | grep -cE 'notes=.*ignored:table,postup(;|$)')"
+
+    # a wrong value or key is not hidden
+    for t in "ListenPort = 65535|up" "ListenPort = 65536|error (wg_setconf_failed)" "ListenPrt = 51821|error (wg_setconf_failed)"; do
+        tf_new wg-TF-8 18 "${t%|*}" >/dev/null; ctl up wg-TF-8 >/dev/null
+        check "'${t%|*}': ${t#*|}" "${t#*|}" "$(tf_state)"
+    done
+    check "refused by wg: the log says so, each time" 2 "$(grep -c 'wg setconf (wg-TF-8): Line unrecognized' "$WGS_DATA/logs/wg-shield.log")"
+    for t in "PrivateKey|no PrivateKey" "PublicKey|no peer PublicKey" "PresharedKey|PresharedKey is not a valid WireGuard key"; do
+        tf_conf wg-TF-9 19 "" "PresharedKey = $K0"
+        sed -i "s/^${t%|*} = .*/${t%|*} = /" "$WGS_DL/wg-TF-9.conf"
+        check "an empty ${t%|*} is refused at import" "skipped=wg-TF-9 reason=${t#*|}" "$(ctl import wg-TF-9.conf | head -n 1)"
+    done
+
+    # ---- B6: the health check needs handshakes, so there is always a keepalive ----
+    n=20
+    for t in 0 off "Off # none"; do
+        n=$((n + 1)); out=$(tf_new wg-TK-1 "$n" "" "PersistentKeepalive = $t")
+        ctl up wg-TK-1 >/dev/null
+        check "PersistentKeepalive = $t: wg gets one keepalive, 25" 25 "$(tf_ka)"
+        [ "$t" = 0 ] || [ "$t" = off ] || continue
+        check "PersistentKeepalive = $t: the import says that 25 is used" 1 "$(echo "$out" | sed 's/.* notes=//' | grep -c 'eepalive.*25')"
+        # the tunnel was used, then nothing is sent for 181 s
+        date +%s > "$TF/hs.wgs0"; ctl status >/dev/null; s1=$(tf_state)
+        echo $(( $(date +%s) - 181 )) > "$TF/hs.wgs0"; ctl status >/dev/null
+        check "PersistentKeepalive = $t: used, then idle for 181 s: still up" "up up" "$s1 $(tf_state)"
+    done
+    ctl down >/dev/null; ctl set killswitch 0 >/dev/null
+    tf_conf wg-TK-2 31 "" 'PersistentKeepalive = 0'
+    ( umask 077; cp "$WGS_DL/wg-TK-2.conf" "$WGS_DATA/tunnels/" )       # imported by an earlier version
+    ctl up wg-TK-2 >/dev/null
+    check "PersistentKeepalive = 0, kill switch off: comes up, apps go through it" "up wgs0" "$(tf_state) $(route_of)"
+    ctl down >/dev/null; ctl set killswitch 1 >/dev/null
+    for t in 1 65535; do
+        out=$(tf_new wg-TK-3 32 "" "PersistentKeepalive = $t"); ctl up wg-TK-3 >/dev/null
+        check "PersistentKeepalive = $t: kept as written, no note, up" "$t 0 up" "$(tf_ka) $(echo "$out" | grep -c '25-is-used') $(tf_state)"
+    done
+    tf_new wg-TK-3 32 "" "PersistentKeepalive = 65536" >/dev/null; ctl up wg-TK-3 >/dev/null
+    check "PersistentKeepalive = 65536: refused by wg" "error (wg_setconf_failed)" "$(tf_state)"
+    out=$(tf_new wg-TK-4 33); ctl up wg-TK-4 >/dev/null
+    check "no PersistentKeepalive: one line with 25, the import says so, up" "25 1 up" "$(tf_ka) $(echo "$out" | grep -c 'no-PersistentKeepalive(25-is-used)') $(tf_state)"
+    "$REALIP" link del wgs0; ctl status >/dev/null
+    check "wgs0 lost and made again: one keepalive, 25" "25 up" "$(tf_ka) $(tf_state)"
+
+    # ---- B7: the MTU of the tunnel that is on ----
+    ctl down >/dev/null
+    for t in "1279 1420 1" "1280 1280 0" "1500 1500 0" "1501 1420 1"; do
+        set -- $t
+        out=$(tf_new "wg-TM-$1" 41 "MTU = $1"); ctl up "wg-TM-$1" >/dev/null
+        check "MTU = $1 on a new wgs0: $2" "$2 $3" "$(tf_mtu) $(echo "$out" | grep -c 'MTU-out-of-range-ignored')"
+        ctl down >/dev/null
+    done
+    tf_new wg-TM-0 42 >/dev/null
+    ctl up wg-TM-0 >/dev/null; i0=$(tf_idx); r0=$("$REALIP" rule | grep -v '^5000:'); : > "$TF/iplog"
+    ctl switch wg-TM-1280 >/dev/null
+    check "switch from no MTU to MTU = 1280" "up 1280" "$(tf_state) $(tf_mtu)"
+    ctl switch wg-TM-1500 >/dev/null
+    check "switch from 1280 to MTU = 1500" "up 1500" "$(tf_state) $(tf_mtu)"
+    check "WireGuard to WireGuard: the same wgs0, never down or deleted, the rules as before" "$i0 0 same" "$(tf_idx) $(grep -cE '^link (del|add)|^link set .* down' "$TF/iplog") $([ "$("$REALIP" rule | grep -v '^5000:')" = "$r0" ] && echo same || echo changed)"
+    check "WireGuard to WireGuard: wg has the new tunnel's peer, one endpoint rule" "203.0.113.41:51820 1" "$(sed -n 's/^Endpoint = //p' "$TF/given.wgs0") $("$REALIP" rule | grep -c '^5000:')"
+    tf_new wg-TM-1500 41 "MTU = 1300" >/dev/null; ctl status >/dev/null
+    check "the tunnel that is on, imported again with MTU = 1300" "up 1300" "$(tf_state) $(tf_mtu)"
+    : > "$TF/iplog"; : > "$TF/calls"; i0=$(tf_idx)
+    ctl status >/dev/null; ctl status >/dev/null
+    check "ticks without a change: no ip link command, no setconf, the same wgs0" "0 0 $i0" "$(grep -c . "$TF/iplog") $(grep -c . "$TF/calls") $(tf_idx)"
+    ctl down >/dev/null; ctl up wg-TM-1280 >/dev/null
+    "$REALIP" link del wgs0; ctl status >/dev/null
+    check "wgs0 lost and made again: MTU = 1280 as before" "up 1280" "$(tf_state) $(tf_mtu)"
+    ctl switch wg-TM-0 >/dev/null
+    check "then a switch to a file without MTU: 1420 again" "up 1420" "$(tf_state) $(tf_mtu)"
+
+    # ---- B8: AmneziaWG values of the tunnel before ----
+    # a Wi-Fi with IPv6 and tunnels that carry it, netd's IPv6 rules as for IPv4
+    ctl down >/dev/null
+    echo 0 > "$WGS_PROC6/all/disable_ipv6"; mkdir -p "$WGS_PROC6/wgs0"; echo 0 > "$WGS_PROC6/wgs0/disable_ipv6"
+    ip -6 addr add 2001:db8:1::50/64 dev wlan0 nodad 2>/dev/null
+    ip -6 route add default via 2001:db8:1::1 dev wlan0 table 1028 2>/dev/null
+    ip -6 rule add pref 16000 fwmark 0x10064/0x1ffff iif lo lookup 1028
+    ip -6 rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1028
+    ip -6 rule add pref 32000 unreachable
+    tf_new6() {  # as tf_new, with an IPv6 address and ::/0
+        tf_conf "$@"
+        sed -i 's#^Address = .*#Address = 10.2.0.2/32, 2001:db8:2::2/128#; s#^AllowedIPs = .*#AllowedIPs = 0.0.0.0/0, ::/0#' "$WGS_DL/$1.conf"
+        ctl import "$1.conf" >/dev/null
+    }
+    FULL="$AWGB\nS3 = 20\nS4 = 16\n$I1\nHeaderProtectionKey = CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="
+    tf_new6 wg-TA-full 51 "$FULL"; tf_new6 wg-TA-base 52 "$AWGB"; tf_new6 wg-TA-wg 53; tf_new6 wg-TA-bad 54 "Jc = many"
+    ctl up wg-TA-base >/dev/null; base=$(tf_vals)
+    check "AmneziaWG from off: up, IPv4 and IPv6 through the tunnel" "up amneziawg wgs0 wgs0" "$(tf_state) $(st type) $(route_of) $(tf_v6of)"
+    rm -f "$TF/leaks" "$TF/probed"; : > "$TF/probe"
+    ctl switch wg-TA-full >/dev/null
+    rm -f "$TF/probe"
+    check "AmneziaWG to one that names more values: they are on wgs0" "up s3=20 s4=16  1" "$(tf_state) $(tf_val 's[34]') $(grep -c '^headerprotectionkey=C' "$TF/dev.$(tf_idx)")"
+    r0=$("$REALIP" rule | grep -v '^5000:'; "$REALIP" -6 rule); : > "$TF/calls"; : > "$TF/iplog"; : > "$TF/probe"
+    ctl switch wg-TA-base >/dev/null
+    rm -f "$TF/probe"
+    check "AmneziaWG to another: nothing left on the Wi-Fi at any step, IPv4 or IPv6" "yes " "$([ -s "$TF/probed" ] && echo yes || echo no) $(cat "$TF/leaks" 2>/dev/null)"
+    check "AmneziaWG to another: the rules as before, both families through the tunnel" "same wgs0 wgs0" "$([ "$("$REALIP" rule | grep -v '^5000:'; "$REALIP" -6 rule)" = "$r0" ] && echo same || echo changed) $(route_of) $(tf_v6of)"
+    check "AmneziaWG to another: only the new endpoint's rule there at setconf and when a link comes up" "" "$( { sed 's/^awg wgs0 //' "$TF/calls"; sed -n 's/^link set wgs0 .* up | //p' "$TF/iplog"; } | grep -vx '203.0.113.52 ')"
+    : > "$TF/calls"; i0=$(tf_idx); ctl status >/dev/null; ctl status >/dev/null
+    check "the same AmneziaWG tunnel at the next ticks: nothing loaded again, the same wgs0" "0 $i0" "$(grep -c . "$TF/calls") $(tf_idx)"
+    # the tunnel that is on, imported again with fewer values
+    ctl down >/dev/null; ctl up wg-TA-full >/dev/null
+    tf_new6 wg-TA-full 51 "$AWGB"; ctl status >/dev/null
+    # the server's name is found only later: closed meanwhile, then this file's values and MTU
+    tf_new6 wg-TA-full 51 "$FULL"; ctl down >/dev/null; ctl up wg-TA-full >/dev/null
+    tf_conf wg-TA-name 55 "$AWGB\nMTU = 1280"; sed -i 's/^Endpoint = .*/Endpoint = vpn.example.com:51820/' "$WGS_DL/wg-TA-name.conf"
+    ctl import wg-TA-name.conf >/dev/null; ctl switch wg-TA-name >/dev/null
+    check "AmneziaWG to a server name not found yet: waiting, nothing around the tunnel" "handshaking (resolving) closed closed" "$(tf_state) $([ "$(route_of)" = wlan0 ] && echo open || echo closed) $([ "$(tf_v6of)" = wlan0 ] && echo open || echo closed)"
+    WGS_BB="$TF/bb" ctl status >/dev/null
+    check "the name found later: this file's MTU" "up 1280" "$(tf_state) $(tf_mtu)"
+    # WireGuard <-> AmneziaWG: a new wgs0 of the other type
+    : > "$TF/iplog"; rm -f "$TF/leaks" "$TF/probed"; : > "$TF/probe"
+    ctl switch wg-TA-wg >/dev/null; s1="$(tf_state) $(st type)"; ctl switch wg-TA-base >/dev/null
+    rm -f "$TF/probe"
+    check "AmneziaWG to WireGuard and back: up, a new wgs0 of the type each time" "up wireguard, up amneziawg: wireguard amneziawg " "$s1, $(tf_state) $(st type): $(sed -n 's/^link add wgs0 type \([a-z]*\).*/\1/p' "$TF/iplog" | tr '\n' ' ')"
+    check "AmneziaWG to WireGuard and back: nothing left on the Wi-Fi at any step" "yes " "$([ -s "$TF/probed" ] && echo yes || echo no) $(cat "$TF/leaks" 2>/dev/null)"
+    # a new file awg refuses: today's error path, and the way back
+    ctl switch wg-TA-bad >/dev/null
+    check "AmneziaWG to a file awg refuses: error, direct, no wgs0" "error (awg_setconf_failed) wlan0 wlan0 none" "$(tf_state) $(route_of) $(tf_v6of) $(tf_idx | grep . || echo none)"
+    ctl switch wg-TA-base >/dev/null; ctl set ks_error 1 >/dev/null; ctl switch wg-TA-bad >/dev/null
+    check "the same with the kill switch on error: blocked" "error (awg_setconf_failed) blocked blocked" "$(tf_state) $(route_of) $(tf_v6of)"
+    ctl switch wg-TA-base >/dev/null
+    check "back to a good one: up with its values" "up wgs0 wgs0 $base" "$(tf_state) $(route_of) $(tf_v6of) $(tf_vals)"
+
+    ctl down >/dev/null
+    ip -6 rule del pref 32000 unreachable; ip -6 rule del pref 31000; ip -6 rule del pref 16000
+    ip -6 route del default via 2001:db8:1::1 dev wlan0 table 1028 2>/dev/null
+    ip -6 addr del 2001:db8:1::50/64 dev wlan0 2>/dev/null
+    echo 1 > "$WGS_PROC6/all/disable_ipv6"
+    rm -rf "$TF" "$WGS_PROC6/wgs0" "$WGS_DL"/wg-T[FKMA]-*.conf
+    unset WGS_WG WGS_AWG WGS_AWG_SYS
+    export WGS_LINKTYPE=veth WGS_IP="$tf_ip0"
 fi
 
 echo
