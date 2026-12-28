@@ -264,9 +264,10 @@ on_event() {
         # a router came or went: with an IPv6 server the tunnel may be cut off
         # (a mobile network's default route names no router: "default dev rmnet0 ...")
         *" via "*|"default "*|"Deleted default "*) case "$T_EPIP" in *:*) at_most TICK_AT $((TICKED + 2)) ;; esac ;;
+        *"	$S_ACTIVE.conf") # before the names below: a tunnel may be called anything
+            [ -z "$S_ACTIVE" ] || TICK_AT=0 ;;
         *paused_until|*failsafe_fired) nat_matters && { N_GAP=1; at_most N_AT $((NOW + 1)); } ;;
         *xtables.lock*|*s.lock) LOCK_OK=1; look_nat ;;
-        *"	$S_ACTIVE.conf") [ -z "$S_ACTIVE" ] || TICK_AT=0 ;;
         *s.conf) TICK_AT=0 ;;                             # settings.conf
         *lookup*) NETEV=1 ;;                              # the end of some rule
     esac
@@ -464,15 +465,17 @@ do_tick() {
 # gpay_plan TIME - a pass when Google Pay's addresses are due, counted from their
 # last lookup (a pass in between looks nothing up); overdue: at TIME
 gpay_plan() {
-    _ga=""; { read -r _ga _ < "$STATE/gpay_at"; } 2>/dev/null
+    _ga=""; _gk=""; { read -r _ga _gk < "$STATE/gpay_at"; } 2>/dev/null
     case "$_ga" in ""|*[!0-9]*) _ga=0 ;; esac
+    [ "$_gk" = "$DEFN|$NID" ] || _ga=0        # looked up on another network
     _ga=$((_ga + GPAY_EVERY)); [ "$_ga" -gt "$NOW" ] || _ga=$1
-    at_most TICK_AT "$_ga"; unset _ga
+    at_most TICK_AT "$_ga"; unset _ga _gk
 }
 # when is the next one needed, if nothing is reported until then?
 plan() {
     TICK_AT=$((NOW + FULL)); HS_AT=$NEVER
-    if { heal_active && [ ! -f "$STATE/suspended" ]; } || [ -f "$STATE/resumed_at" ]; then
+    # (in state error a recovery has no steps: the pace of the error, below)
+    if [ "$ST_STATE" != error ] && { { heal_active && [ ! -f "$STATE/suspended" ]; } || [ -f "$STATE/resumed_at" ]; }; then
         TICK_AT=$((NOW + 2))        # a recovery's steps follow quickly (they wait while data is suspended)
     else
         case "$ST_STATE" in
@@ -582,9 +585,10 @@ while :; do
         elif [ $((NOW + 15)) -lt "$_next" ]; then _next=$((NOW + 15)); fi
         _next=$((_next - NOW))
         [ "$FIFO_OK" = 0 ] && [ "$_next" -gt 2 ] && _next=2
-        # a pause has a promised end: the timer of "read" stands still while the
-        # phone sleeps, /proc/uptime does not - so look at the clock every 10 s
-        [ -n "$ST_PAUSELEFT" ] && [ "$_next" -gt 10 ] && _next=10
+        # the timer of "read" stands still while the phone sleeps, /proc/uptime does
+        # not: look at the clock every 10 s, or the end of a pause or the handshake
+        # limit would come late (a round with nothing due starts no program)
+        [ "$_next" -gt 10 ] && _next=10
         wait_event "$_next"
     fi
 done

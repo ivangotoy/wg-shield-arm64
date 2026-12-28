@@ -571,5 +571,121 @@ ctl status >/dev/null && has_rule 192.0.2.11 || fail_setup 'manual refresh'
 echo 'After 75 s the second address needed a manual check'
 exit 1
 ;;
+active-import)
+# The active tunnel's allowed name contains the lock file name.
+name=xtables.lock
+mv "$WGS_DL/wg-BG-1.conf" "$WGS_DL/$name.conf"
+ctl set checks off >/dev/null && ctl set gpay 0 >/dev/null &&
+    ctl import "$name.conf" >/dev/null && ctl up "$name" >/dev/null || fail_setup 'initial tunnel'
+start_watch
+sleep 6
+check_watch
+[ "$(st endpoint)" = '203.0.113.10:51820' ] && [ "$(st state)" = up ] || fail_setup 'initial load'
+conf "$WGS_DL/$name.conf" 203.0.113.20:51820
+ctl import "$name.conf" | grep -q '^replaced=xtables.lock ' || fail_setup 'replace'
+ctl list | grep -q '^tunnel=xtables.lock endpoint=203.0.113.20:51820' || fail_setup 'new endpoint on disk'
+if [ -f "$STATE/ev_ok" ]; then
+    # Close of the temporary file and move into the watched tunnel directory.
+    printf 'w\t%s\t%s\ny\t%s\t%s\n' "$WGS_DATA/tunnels" "$name.conf.tmp.1234" "$WGS_DATA/tunnels" "$name.conf" > "$RUN/inotifyd.events"
+fi
+sleep 14
+check_watch
+echo "After import of 203.0.113.20:51820, active=$(st endpoint)"
+[ "$(st endpoint)" = '203.0.113.20:51820' ] && exit 0
+[ "$(st endpoint)" = '203.0.113.10:51820' ] && [ -f "$STATE/ev_ok" ] || fail_setup 'unexpected endpoint or missing feed'
+ctl status >/dev/null && [ "$(st endpoint)" = '203.0.113.20:51820' ] || fail_setup 'manual reload'
+echo 'Manual status loads replacement'
+exit 1
+;;
+call-error)
+# tests/error_pace.sh, with restart 1 already in progress when the call starts.
+export WGS_FAST=0
+sed -i 's/wlan0/rmnet0/g' "$RUN/netd" "$WGS_RT_TABLES"
+sed -i 's/Transports: WIFI/Transports: CELLULAR/' "$WGS_DUMPSYS"
+echo '100 INTERNET&NOT_RESTRICTED&TRUSTED&VALIDATED&NOT_SUSPENDED' > "$RUN/networks"
+
+echo '1030 wlan0' >> "$WGS_RT_TABLES"
+echo 0 > "$WGS_PROC6/all/disable_ipv6"
+echo 'default dev rmnet0 metric 1024 pref medium' > "$RUN/ra"
+conf "$WGS_DL/wg-BG-1.conf" '[2001:db8::1]:51820'
+ctl set ks_error 1 >/dev/null || fail_setup 'error policy'
+ctl import wg-BG-1.conf >/dev/null && ctl set gpay 0 >/dev/null &&
+    ctl up wg-BG-1 >/dev/null && [ "$(st state)" = up ] || fail_setup 'initial tunnel'
+
+echo 0 > "$STATE/fake_hs"
+echo $(( $(cut -d. -f1 /proc/uptime) - 200 )) > "$STATE/up_since"
+ctl status >/dev/null && [ "$(st recover)" = "restart 1/2" ] || fail_setup 'first restart'
+sed -i 's/&NOT_SUSPENDED//' "$RUN/networks"
+start_watch
+sleep 27
+check_watch
+echo "During call state=$(st state) reason=$(st reason) recovery=$(st recover)"
+if grep -q '^susp_tick()' sh/recover.sh; then
+    [ "$(st reason)" = suspended ] || fail_setup 'suspension'
+else
+    [ "$(st recover)" = failed ] || fail_setup 'expected old recovery to run out'
+fi
+# The new default Wi-Fi has no IPv6. Notify the watchdog about the new rules.
+echo '101 INTERNET&NOT_RESTRICTED&TRUSTED&VALIDATED&NOT_SUSPENDED' > "$RUN/networks"
+sed 's/rmnet0/wlan0/g;s/0x10064/0x10065/g' "$RUN/netd" > "$RUN/next"
+mv "$RUN/next" "$RUN/netd"
+cat "$RUN/netd" > "$RUN/ip.events"
+sleep 17
+check_watch
+[ "$(st state) $(st reason)" = 'error endpoint_needs_ipv6' ] && [ ! -e "$STATE/suspended" ] && [ ! -e "$STATE/resumed_at" ] || fail_setup 'IPv4 Wi-Fi'
+n=0; o=$(stat -c %i.%Y "$STATE/status"); e=$((SECONDS + 30))
+while [ "$SECONDS" -lt "$e" ]; do
+    c=$(stat -c %i.%Y "$STATE/status") || fail_setup status
+    [ "$c" = "$o" ] || { n=$((n + 1)); o=$c; }
+    sleep 0.1
+done
+check_watch
+[ "$(st reason)" = endpoint_needs_ipv6 ] && [ "$n" -gt 0 ] || fail_setup 'error pace'
+echo "Full passes in 30 s: $n. Recovery file: $(grep '^done=' "$STATE/heal" 2>/dev/null)"
+[ "$n" -gt 6 ] || exit 0
+grep -qx 'done=0' "$STATE/heal" || fail_setup 'unexpected cause'
+exit 1
+;;
+pay-new-network)
+# Battery profile: looked up on Wi-Fi, the screen goes off, the phone moves to
+# mobile data, the screen comes on within 60 s of that lookup.
+printf '#!/bin/sh\ncase "$1" in sys.boot_completed) echo 1;; debug.tracing.screen_state) cat "$RUN/screen";; esac\n' > "$WGS_GETPROP"
+printf 'echo "package:com.google.android.gms uid:10123"\n' >> "$WGS_PM"
+cat > "$WGS_PING" <<'PING'
+#!/bin/sh
+case "$*" in *payments-pa*) echo x >> "$RUN/pay"; echo "PING payments-pa.googleapis.com (192.0.2.10) 56(84) bytes of data." ;; esac
+exit 0
+PING
+# resetprop -w NAME VALUE: returns when the property is no longer VALUE
+cat > "$RUN/resetprop" <<'RP'
+#!/bin/sh
+[ "$2" = debug.tracing.screen_state ] || exec sleep 300
+while [ "$(cat "$RUN/screen")" = "$3" ]; do sleep 0.2; [ -d "$RUN" ] || exit; done
+RP
+chmod 755 "$RUN/resetprop"; export WGS_RESETPROP="$RUN/resetprop"
+echo "1029 rmnet0" >> "$WGS_RT_TABLES"
+net() { cut -s -d" " -f2 "$STATE/gpay_at" 2>/dev/null; }     # the network of the last lookup
+up() { cut -d. -f1 /proc/uptime; }
+echo 2 > "$RUN/screen"
+ctl import wg-BG-1.conf >/dev/null && ctl up wg-BG-1 >/dev/null && [ "$(st state)" = up ] || fail_setup 'initial tunnel'
+start_watch
+sleep 2
+wifi=$(net); [ -n "$wifi" ] && [ -s "$RUN/pay" ] || fail_setup 'lookup on Wi-Fi'
+echo 1 > "$RUN/screen"; sleep 2
+sed -i 's/wlan0/rmnet0/; s/0x10064/0x10065/' "$RUN/netd"
+printf '%s\n' '31000: from all fwmark 0x0/0xffff iif lo lookup rmnet0' > "$RUN/ip.events"
+sleep 14
+check_watch
+[ "$(st state)" = up ] && [ "$(st default_net)" = rmnet0 ] || fail_setup "network change ($(st state) $(st default_net))"
+[ "$(net)" = "$wifi" ] || fail_setup 'looked up with the screen off'
+on=$(up); echo 2 > "$RUN/screen"
+echo "screen on $(( on - $(cut -d' ' -f1 "$STATE/gpay_at") )) s after the Wi-Fi lookup"
+for ((i=0;i<160;i++)); do [ -n "$(net)" ] && [ "$(net)" != "$wifi" ] && { echo "looked up for mobile data after $(( $(up) - on )) s"; exit 0; }; sleep 0.1; done
+check_watch
+[ "$(st state)" = up ] || fail_setup state
+ctl status >/dev/null; [ "$(net)" != "$wifi" ] || fail_setup 'control pass'
+echo 'Not looked up for mobile data 16 s after the screen came on; a manual status does it at once'
+exit 1
+;;
 *) fail_setup "no such case: $1" ;;
 esac

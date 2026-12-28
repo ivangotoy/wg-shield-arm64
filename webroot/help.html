@@ -287,7 +287,7 @@
   <h3>Checks: Battery or Always</h3>
   <p>Settings → <strong>Checks</strong> decides when the pings are sent:</p>
   <ul>
-    <li><strong>Battery</strong> (default) - only while the screen is on. With the screen off nothing is pinged: no wake-ups, no data, the phone can sleep. The first check runs the moment the screen comes on, so a tunnel that died in your pocket is fixed within seconds of picking up the phone. While the screen is off, WireGuard's own limit (no handshake for 3 minutes) still notices a dead tunnel and starts the same recovery.</li>
+    <li><strong>Battery</strong> (default) - only while the screen is on. With the screen off nothing is pinged: no wake-ups, no data, the phone can sleep (only after a phone call that had stopped mobile data, one packet wakes the tunnel). The first check runs the moment the screen comes on, so a tunnel that died in your pocket is fixed within seconds of picking up the phone. While the screen is off, WireGuard's own limit (no handshake for 3 minutes) still notices a dead tunnel and starts the same recovery.</li>
     <li><strong>Always</strong> - day and night, also with the screen off. For devices on your hotspot, or apps that must stay connected in the background. Costs a little battery while the phone is idle.</li>
   </ul>
   <p>A recovery that has started is always followed to the end, screen on or off.</p>
