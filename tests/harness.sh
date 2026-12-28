@@ -352,6 +352,22 @@ EOF
     nc_free
     check "B3: three changes while the lock was held: the tunnel is on the last network within 3 s after it" yes "$(nc_follow rmnet0 30)"
     ctl status >/dev/null
+    # a change waits for the lock, then netd creates a network: the network watch must not wait with it
+    nc_hold; nc_def 1028 1029; sleep 0.8
+    ip rule add pref 16000 fwmark 0x1006a/0x1ffff iif lo lookup 1029
+    b=no; _n=0; while [ "$_n" -lt 60 ]; do ip rule | grep -q '^5022:.*fwmark 0x6a/0xffff' && { b=yes; break; }; sleep 0.02; _n=$((_n + 1)); done
+    check "a network created while a change waits for the lock: captured at once, before the lock is free" "yes $nc_h" "$b $(cat "$STATE/lock/pid" 2>/dev/null)"
+    ip rule del pref 16000 fwmark 0x1006a/0x1ffff; nc_free
+    nc_def 1029 1028; sleep 0.6; ctl status >/dev/null
+    # the lock stays held long after the last change (a lookup): one retry is not enough
+    nc_hold; nc_def 1028 1029; sleep 6; nc_free
+    check "B3: the lock held for 6 s after the change: the tunnel follows within 3 s after it" yes "$(nc_follow wlan0 30)"
+    nc_def 1029 1028; sleep 0.6; ctl status >/dev/null
+    # a change that had to wait for the lock is followed once, then the ticks are as slow as before
+    nc_hold; nc_def 1028 1029; sleep 0.8; nc_free
+    nc_follow wlan0 30 >/dev/null; sleep 1.5; n=$(nc_n); sleep 5
+    check "after a change that waited for the lock: no more ticks than before (none in 5 s)" 0 "$(( $(nc_n) - n ))"
+    nc_def 1029 1028; sleep 0.6; ctl status >/dev/null
     # stopped with a change still waiting for the lock; the next watchdog follows it
     nc_hold; nc_def 1028 1029; sleep 0.6; kill "$nc_w" 2>/dev/null
     check "TERM with a change waiting for the lock: gone within 3 s, network watch too, the holder's lock left alone" "yes no $nc_h" "$(nc_gone "$nc_w") $([ -f "$STATE/monitor.pid" ] && echo yes || echo no) $(cat "$STATE/lock/pid" 2>/dev/null)"
@@ -404,6 +420,11 @@ EOF
     ctl set ks_error 1 >/dev/null; mv "$WGS_DATA/tunnels/wg-NC-1.conf" "$RUN/nc.conf"; ctl status >/dev/null
     check "B4: no default network, tunnel error with the kill switch on errors: bound sockets do not go around" "error safe" "$(st state) $(nc_safe 1.1.1.1 mark 0x50065)"
     mv "$RUN/nc.conf" "$WGS_DATA/tunnels/wg-NC-1.conf"; ctl set ks_error 0 >/dev/null
+    # Android is still checking mobile data (not VALIDATED yet); 107 is not in dumpsys yet
+    cp "$RUN/networks" "$RUN/nc.val"; sed -i 's/^101 .*/101 INTERNET\&NOT_RESTRICTED\&TRUSTED/' "$RUN/networks"
+    ip rule add pref 16000 fwmark 0x1006b/0x1ffff iif lo lookup 1029; ctl status >/dev/null
+    check "B4: no default network: a network Android is still checking and one it does not list yet do not go around the tunnel" "safe safe" "$(nc_safe 1.1.1.1 mark 0x50065) $(nc_safe 1.1.1.1 mark 0x1006b)"
+    cp "$RUN/nc.val" "$RUN/networks"; ip rule del pref 16000 fwmark 0x1006b/0x1ffff; ctl status >/dev/null
     # one of them goes while there is no default network
     nc_mob del; ctl status >/dev/null
     check "no default network: a network that is gone leaves no rule (IPv4, IPv6)" "0 0" "$(ip rule | grep -c '^50.*fwmark 0x65/') $(ip -6 rule | grep -c '^50.*fwmark 0x65/')"
@@ -2780,6 +2801,30 @@ EOF
     check "B1 keep: VPN app connected: no lookup, nothing of ours left" "android_vpn 0 0 no-wgs0" "$(st reason) $(grep -c . "$KL") $(kl_left)"
     kl_tick
     check "B1 bug: VPN app disconnected: no direct way out during the lookup" "looked-up 0" "$(kl_leaks)"
+    # mobile data kept up next to the Wi-Fi: what is bound to it (Google's push) is held too
+    ip link add klm0 type veth peer name klm0p; ip link set klm0p up; ip link set klm0 up
+    ip addr add 10.65.0.2/24 dev klm0; ip -6 addr add 2001:db8:2::2/64 dev klm0 nodad
+    ip route add 10.65.0.0/24 dev klm0 table 1031; ip route add default via 10.65.0.1 dev klm0 table 1031; ip -6 route add default dev klm0 table 1031
+    cp "$WGS_RT_TABLES" "$RUN/kl.rt"; echo "1031 klm0" >> "$WGS_RT_TABLES"
+    cp "$RUN/networks" "$RUN/kl.nets"; echo "103 INTERNET&NOT_RESTRICTED&TRUSTED&VALIDATED" >> "$RUN/networks"
+    for f in -4 -6; do ip $f rule add pref 16000 fwmark 0x10067/0x1ffff iif lo lookup 1031; done
+    cat > "$FAKES/kl-mob" <<EOF
+#!/bin/sh
+for a in 198.51.100.7 2001:db8:f::7; do case "\$("$REALIP" route get \$a mark 0x10067 2>&1 | head -n 1)" in *"dev klm0"*) printf 'klm0 ' ;; *"dev wgs0"*) printf 'wgs0 ' ;; *) printf 'blocked ' ;; esac; done
+EOF
+    cat > "$FAKES/kl-bbmob" <<EOF
+#!/bin/sh
+[ "\$1" = nslookup ] && echo "\$("$FAKES/kl-mob")" >> "$RUN/kl.mob"
+[ "\$1" = timeout ] && { shift 2; exec "\$@"; }
+exec "$FAKES/kl-bb" "\$@"
+EOF
+    chmod 755 "$FAKES/kl-mob" "$FAKES/kl-bbmob"
+    ctl pause 5 >/dev/null; b=$("$FAKES/kl-mob"); : > "$RUN/kl.mob"
+    kl_mono > "$STATE/pause_until"; WGS_BB="$FAKES/kl-bbmob" kl_tick
+    check "B1 bug: pause over, mobile data next to the Wi-Fi: traffic bound to it has no direct way out during the lookup either" "klm0 klm0 |looked-up 0" "$b|$([ -s "$RUN/kl.mob" ] && echo looked-up || echo no-lookup) $(grep -c klm0 "$RUN/kl.mob")"
+    for f in -4 -6; do ip $f rule del pref 16000 fwmark 0x10067/0x1ffff; done
+    ip link del klm0; cat "$RUN/kl.rt" > "$WGS_RT_TABLES"; cat "$RUN/kl.nets" > "$RUN/networks"
+    ctl status >/dev/null
     # a restart while on, the network there at the first tick
     kl_reboot
     b="$([ -f "$STATE/loaded" ] && echo loaded || echo not-loaded) $(kl_now)"
@@ -2801,6 +2846,9 @@ EOF
     ctl set killswitch 0 >/dev/null; ctl pause 5 >/dev/null
     echo none > "$KLM"; kl_mono > "$STATE/pause_until"; kl_tick; ctl status >/dev/null
     check "B1 keep: kill switch off: direct during the lookups and after a failed one, no capture rule" "wlan0 wlan0 wlan0 wlan0|0|wlan0|resolving wlan0 wlan0 wlan0 wlan0" "$(kl_f 2)|$(kl_f 5)|$(kl_f 4)|$(st reason) $(kl_now)"
+    # the kill switch is switched on while the name is still not found: rules of ours are there, but none that captures
+    : > "$KL"; ctl set killswitch 1 >/dev/null; kl_more
+    check "B1 bug: kill switch switched on while the name is not found yet: no direct way out during the lookups" "looked-up 0" "$(kl_leaks)"
     ctl down >/dev/null; ctl set killswitch 1 >/dev/null; echo ok > "$KLM"
 
     # what wg is given, and when: the module's real path (no fake link), an ip
@@ -2920,6 +2968,19 @@ EOF
         b="$(st state)"; o=$(KL_NODPORT=1 WGS_TEST_HS_MAX=1 kl_during kl_dns test KD)
         check "B2 bug: tunnel up, speed test: app queries leaving on the Wi-Fi during its lookup" "up looked-up 0" "$b $o"
         check "B2 keep: speed test: its lookup reached the resolver on the network and its answer is used, no rule 5001 left" "wlan0 1 0" "$(kl_f 4) $(grep -c '^r=203\.0\.113\.80|.*wg-KD-1' "$RUN/kl.out") $(ip rule | grep -c '^5001:')"
+        # an app that sends its query itself: netd marks its socket with the
+        # network's number alone, without the "explicitly chosen" bit 0x10000
+        echo ok > "$KLM"; date +%s > "$STATE/fake_hs"; kl_dns up wg-KD-1 >/dev/null; kl_dns status >/dev/null
+        sed -i 's/0x10064/0x64/' "$FAKES/kl-appdns"
+        b=$(kl_out); "$FAKES/kl-appdns"; b="$(st state) $(( $(kl_out) - b ))"
+        echo none > "$KLM"; echo $(( $(date +%s) - 600 )) > "$STATE/fake_hs"; echo 0 > "$STATE/resolved_at"
+        o=$(KL_NODPORT=1 kl_during kl_dns status)
+        sed -i 's/0x64/0x10064/' "$FAKES/kl-appdns"; echo ok > "$KLM"
+        check "B2 bug: tunnel dead, an app's own DNS socket (mark without the chosen bit): queries leaving on the Wi-Fi before | during the lookups" "up 0|looked-up 0" "$b|$o"
+        # the speed test looks up the server of ANOTHER tunnel (its DNS is 10.2.0.1) while the one with DNS = 1.1.1.1 runs
+        echo ok > "$KLM"; date +%s > "$STATE/fake_hs"; kl_dns up wg-KD-1 >/dev/null; kl_dns status >/dev/null
+        b="$(st state) $(st tunnel)"; o=$(KL_NODPORT=1 WGS_TEST_HS_MAX=1 kl_during kl_dns test KL)
+        check "B2 bug: tunnel up, speed test of other tunnels: app queries leaving on the Wi-Fi during its lookup" "up wg-KD-1 looked-up 0" "$b $o"
         kl_dns down >/dev/null
         "$KLI" -w -t mangle -D POSTROUTING -o wlan0 -p udp --dport 53 -m comment --comment wgs-kl
     fi
@@ -5398,6 +5459,15 @@ EOF
     check "AmneziaWG, line ends CR LF, an empty I2 and an app list: up, through the tunnel" "up wgs0" "$(tf_state) $(route_of)"
     check "a file whose only AmneziaWG line is an empty I1 stays an AmneziaWG tunnel" 1 "$(tf_new wg-TF-6 16 'I1 = ' | grep -c '^imported=wg-TF-6 .*type=amneziawg')"
 
+    # the AmneziaWG 3.1 keys the stand-in awg does not know: what it is given counts
+    tf_new wg-TF-10 20 "$AWGB\nContentPaddingAddition = 0-16\nRandomTrailers = on\nDisableCookies = on\nKeepaliveTimeout = 10-12\nMaxHandshakeAttempts = 18\nRejectAfterTime = 180\nRekeyAfterTime = 110-120\nRekeyTimeout = 5" >/dev/null
+    rm -f "$TF/given.wgs0"; ctl up wg-TF-10 >/dev/null
+    check "the newer AmneziaWG keys (paddings, trailers, cookies, timers) reach awg as written" "ContentPaddingAddition = 0-16,RandomTrailers = on,DisableCookies = on,KeepaliveTimeout = 10-12,MaxHandshakeAttempts = 18,RejectAfterTime = 180,RekeyAfterTime = 110-120,RekeyTimeout = 5," "$(grep -E '^(Content|Random|Disable|Keepalive|MaxHand|Reject|Rekey)' "$TF/given.wgs0" 2>/dev/null | tr '\n' ',')"
+    tf_new wg-TF-11 21 "$AWGB\nI1 = \nI2 = \nI3 = \nI4 = \nI5 = " >/dev/null; ctl up wg-TF-11 >/dev/null
+    check "all of I1-I5 empty: the tunnel is up, apps go through it" "up amneziawg wgs0" "$(tf_state) $(st type) $(route_of)"
+    # amnezia-client's template has a line for every key, also for one without a value
+    tf_new wg-TF-12 22 "$AWGB\nS3 = \nS4 = \n$I1\nContentPaddingAddition = \nRekeyAfterTime = \nRandomTrailers = \nDisableCookies = " >/dev/null; ctl up wg-TF-12 >/dev/null
+    check "other AmneziaWG keys empty (S3, S4, paddings, timers): the tunnel is up, apps go through it" "up amneziawg wgs0" "$(tf_state) $(st type) $(route_of)"
     # every other line: as it is in the file
     cat > "$TF/all.want" <<EOF
 # home, all keys
@@ -5479,6 +5549,16 @@ EOF
     "$REALIP" link del wgs0; ctl status >/dev/null
     check "wgs0 lost and made again: one keepalive, 25" "25 up" "$(tf_ka) $(tf_state)"
 
+    ctl down >/dev/null
+    tf_new wg-TK-5 34 "" 'PersistentKeepalive = 0' >/dev/null; rm -f "$TF/given.wgt0"
+    WGS_TEST_HS_MAX=2 ctl test TK >/dev/null 2>&1
+    check "PersistentKeepalive = 0: the speed test's wg gets one keepalive, 25, too" 25 "$(sed -n 's/^PersistentKeepalive = //p' "$TF/given.wgt0" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
+    for t in never -5; do
+        tf_new wg-TK-6 35 "" "PersistentKeepalive = $t" >/dev/null; ctl up wg-TK-6 >/dev/null
+        check "PersistentKeepalive = $t: refused by wg, not taken for 0" "error (wg_setconf_failed)" "$(tf_state)"
+    done
+    tf_new wg-TK-7 36 "" 'PersistentKeepalive = ' >/dev/null; ctl up wg-TK-7 >/dev/null
+    check "PersistentKeepalive with nothing behind it: one keepalive, 25, up" "25 up wgs0" "$(tf_ka) $(tf_state) $(route_of)"
     # ---- B7: the MTU of the tunnel that is on ----
     ctl down >/dev/null
     for t in "1279 1420 1" "1280 1280 0" "1500 1500 0" "1501 1420 1"; do
