@@ -262,7 +262,8 @@ on_event() {
         [0-9]*:*from*|"Deleted "[0-9]*:*from*) : ;;       # other rules
         *" $IFACE: "*|*" $IFACE@"*|*"dev $IFACE "*|*"table $TABLE"*) look_rules ;;
         # a router came or went: with an IPv6 server the tunnel may be cut off
-        *" via "*) case "$T_EPIP" in *:*) at_most TICK_AT $((TICKED + 2)) ;; esac ;;
+        # (a mobile network's default route names no router: "default dev rmnet0 ...")
+        *" via "*|"default "*|"Deleted default "*) case "$T_EPIP" in *:*) at_most TICK_AT $((TICKED + 2)) ;; esac ;;
         *paused_until|*failsafe_fired) nat_matters && { N_GAP=1; at_most N_AT $((NOW + 1)); } ;;
         *xtables.lock*|*s.lock) LOCK_OK=1; look_nat ;;
         *"	$S_ACTIVE.conf") [ -z "$S_ACTIVE" ] || TICK_AT=0 ;;
@@ -296,7 +297,7 @@ screen_set() {
     _was=$SCR
     case "$1" in 1) SCR=off ;; 2) SCR=on ;; *) SCR=""; if screen_on; then SCR=on; else SCR=off; fi ;; esac
     [ "$SCR" = "$_was" ] && return
-    [ "$SCR" = on ] && { PINGED=0; [ "$S_GPAY" = 1 ] && at_most TICK_AT $((TICKED + GPAY_EVERY)); }
+    [ "$SCR" = on ] && { PINGED=0; [ "$S_GPAY" = 1 ] && if [ "$ST_STATE" = up ]; then gpay_plan "$NOW"; else at_most TICK_AT $((TICKED + GPAY_EVERY)); fi; }
     live_next      # on: check now; off: the Battery profile pauses the checks
 }
 # the type of the mobile radio changed: maybe a call on the other SIM took the
@@ -460,6 +461,14 @@ do_tick() {
     [ "$FEED_NEW" = 0 ] || { FEED_NEW=0; at_most TICK_AT $((NOW + 2)); }
     [ "$LOCK_OK" = 1 ] || { nat_matters && at_most N_AT $((NOW + TICK)); }
 }
+# gpay_plan TIME - a pass when Google Pay's addresses are due, counted from their
+# last lookup (a pass in between looks nothing up); overdue: at TIME
+gpay_plan() {
+    _ga=""; { read -r _ga _ < "$STATE/gpay_at"; } 2>/dev/null
+    case "$_ga" in ""|*[!0-9]*) _ga=0 ;; esac
+    _ga=$((_ga + GPAY_EVERY)); [ "$_ga" -gt "$NOW" ] || _ga=$1
+    at_most TICK_AT "$_ga"; unset _ga
+}
 # when is the next one needed, if nothing is reported until then?
 plan() {
     TICK_AT=$((NOW + FULL)); HS_AT=$NEVER
@@ -471,7 +480,7 @@ plan() {
             error) if [ "$ST_REASON" = endpoint_needs_ipv6 ]; then TICK_AT=$((NOW + TICK)); else TICK_AT=$((NOW + 60)); fi ;;
             up) # a network Android has not finished checking; Google Pay's addresses
                 case "$ST_NETS" in *checking*) TICK_AT=$((NOW + TICK)) ;; esac
-                if [ "$S_GPAY" = 1 ] && { [ "$S_PROFILE" = always ] || [ -z "$SCR" ] || screen_on; }; then at_most TICK_AT $((NOW + GPAY_EVERY)); fi ;;
+                if [ "$S_GPAY" = 1 ] && { [ "$S_PROFILE" = always ] || [ -z "$SCR" ] || screen_on; }; then gpay_plan $((NOW + GPAY_EVERY)); fi ;;
             handshaking|down)
                 if [ -z "$DEF" ]; then :            # its return is an event
                 elif [ "$ST_REASON" = suspended ]; then TICK_AT=$((NOW + 60))

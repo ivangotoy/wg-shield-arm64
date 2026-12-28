@@ -123,14 +123,17 @@ susp_tick() {
     fi
     if [ -f "$STATE/suspended" ]; then
         ST_REASON=suspended
-        # the step under way gets its whole time once data is back
+        # the step under way gets its whole time once data is back (below)
         [ -n "$H_ORIG" ] && [ "$H_DONE" != 1 ] && { H_AT=$(mono_now); heal_save; }
         return 0
     fi
     # just back: the tunnel needs a moment for its handshake (service.sh ticks
     # every 2 s while resumed_at is there)
     if [ -f "$STATE/resumed_at" ]; then
-        if [ $(( $(mono_now) - $(cat "$STATE/resumed_at" 2>/dev/null || echo 0) )) -ge "$HEAL_WAIT" ]; then
+        _sr=$(cat "$STATE/resumed_at" 2>/dev/null)
+        # the step under way counts from here, not from the last pass in the call
+        if [ -n "$H_ORIG" ] && [ "$H_DONE" != 1 ] && [ "${H_AT:-0}" -lt "${_sr:-0}" ]; then H_AT=$_sr; heal_save; fi
+        if [ $(( $(mono_now) - ${_sr:-0} )) -ge "$HEAL_WAIT" ]; then
             rm -f "$STATE/resumed_at"
         elif [ -z "$H_ORIG" ] && [ "$ST_STATE" = down ]; then
             ST_STATE=handshaking; ST_REASON=""

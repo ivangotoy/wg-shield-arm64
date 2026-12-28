@@ -4172,7 +4172,7 @@ fi
 if want watchdog; then
     echo "watchdog: what it does without being told, each case in a sandbox of its own (tests/watchdog.sh)"
     mkdir -p "$RUN/wd"
-    wd_cases="answer-after-failure call-recovery dns-owner dns-retry locked-start lost-router monitor-retry screen-pay wifi-validation empty-s4 large-import"
+    wd_cases="answer-after-failure call-recovery dns-owner dns-retry locked-start lost-router monitor-retry screen-pay wifi-validation empty-s4 large-import call-grace backup-limit mobile-route pay-deadline"
     for c in $wd_cases; do
         ( cd "$REPO" && WD_TMP="$RUN/wd" TSH="$TSH" bash tests/watchdog.sh "$c" > "$RUN/wd/$c.out" 2>&1 < /dev/null; echo "$?" > "$RUN/wd/$c.rc" ) &
     done
@@ -4196,6 +4196,10 @@ if want watchdog; then
     wd_is empty-s4 "AmneziaWG: an empty S4 after a switch is the default, not the previous tunnel's"
     wd_is pause_sleep "a pause the phone slept through ends on time"
     wd_is error_pace "an error after a call: the slow pace, no pass every 2 s"
+    wd_is call-grace "a long call during a recovery: the step under way has its whole time afterwards"
+    wd_is backup-limit "a stored tunnel over 1 MB comes back with a restore"
+    wd_is mobile-route "an IPv6 server and mobile data loses its IPv6 default route: noticed"
+    wd_is pay-deadline "the Google Pay addresses are due 60 s after their last lookup, whatever pass came between"
     wd_is large-import "a .conf over 1 MB: refused by the import as well"
 fi
 

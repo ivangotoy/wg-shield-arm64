@@ -437,5 +437,139 @@ grep -q '^error=not a tunnel export' "$RUN/delete" && [ -f "$file" ] || fail_set
 echo 'Deletion refused, export remains in Download'
 exit 1
 ;;
+call-grace)
+# Recovery restart 2 is interrupted by a normal-length voice call.
+sed -i 's/wlan0/rmnet0/g' "$RUN/netd" "$WGS_RT_TABLES"
+sed -i 's/Transports: WIFI/Transports: CELLULAR/' "$WGS_DUMPSYS"
+mobile() { printf '100 INTERNET&NOT_RESTRICTED&TRUSTED&VALIDATED%s\n' "$1" > "$RUN/networks"; }
+mobile '&NOT_SUSPENDED'
+ctl import wg-BG-1.conf >/dev/null && ctl set gpay 0 >/dev/null &&
+    ctl up wg-BG-1 >/dev/null && [ "$(st state)" = up ] || fail_setup 'initial tunnel'
+echo wg-BG-1 > "$STATE/pingable"
+echo 0 > "$STATE/fake_hs"
+echo $(( $(cut -d. -f1 /proc/uptime) - 200 )) > "$STATE/up_since"
+ctl status >/dev/null && [ "$(st recover)" = "restart 1/2" ] || fail_setup 'first restart'
+# Like the project's answer-after-failure case, age only the previous step.
+sed -i "s/^at=.*/at=$(( $(cut -d. -f1 /proc/uptime) - 12 ))/" "$STATE/heal"
+ctl status >/dev/null && [ "$(st recover)" = "restart 2/2" ] || fail_setup 'second restart'
+mobile ''
+start_watch
+if ! grep -q '^susp_tick()' sh/recover.sh; then
+    echo "No suspension feature on this version. Ordinary recovery step $(st recover)"
+    [ "$(st recover)" = "restart 2/2" ] || fail_setup 'baseline'
+    exit 0
+fi
+[ "$(st reason)" = suspended ] || fail_setup 'no suspension'
+sleep 16
+check_watch
+[ "$(st reason)" = suspended ] && grep -qx 'done=0' "$STATE/heal" || fail_setup 'call'
+echo "Age of step at hangup = $(( $(cut -d. -f1 /proc/uptime) - $(sed -n 's/^at=//p' "$STATE/heal") )) s"
+# Mobile data works again. Even the single packet sent by live_due gets a reply.
+printf '#!/bin/sh\necho "$*" >> "$RUN/replies"\nexit 0\n' > "$WGS_PING"
+date +%s > "$STATE/fake_hs"
+mobile '&NOT_SUSPENDED'
+for ((i=0;i<100;i++)); do
+    [ -s "$STATE/resumed_at" ] && [ "$(st reason)" != suspended ] && break
+    sleep 0.1
+done
+check_watch
+[ -s "$STATE/resumed_at" ] && [ -s "$RUN/replies" ] || fail_setup 'hangup'
+elapsed=$(( $(cut -d. -f1 /proc/uptime) - $(cat "$STATE/resumed_at") ))
+echo "After resume ($elapsed s), recovery=$(st recover), state=$(st state), reason=$(st reason)"
+cat "$RUN/replies"
+[ "$elapsed" -lt 10 ] || fail_setup 'late observation'
+if grep -q 'recovery: nothing helped' "$WGS_DATA/logs/wg-shield.log"; then exit 1; fi
+[ "$(st state)" = up ] || fail_setup 'unexpected state'
+exit 0
+;;
+backup-limit)
+export WGS_IP=/bin/false
+# Seed a tunnel retained across the update, as the previous CLI stored it.
+f="$WGS_DL/wg-BG-1.conf"
+awk 'BEGIN { for (i=0;i<16384;i++) printf "# %064d\n",i }' >> "$f" || fail_setup sample
+[ "$(stat -c %s "$f")" -gt 1048576 ] || fail_setup size
+t="$WGS_DATA/tunnels/wg-BG-1.conf"
+mkdir -p "$WGS_DATA/tunnels" && chmod 700 "$WGS_DATA" "$WGS_DATA/tunnels" || fail_setup folder
+if ! ctl import "$f" > "$RUN/import"; then
+    grep -q 'larger than 1 MB' "$RUN/import" || fail_setup 'unexpected import result'
+    (umask 077; cp "$f" "$t") || fail_setup 'legacy file'
+fi
+cmp -s "$f" "$t" && ctl list | grep -q '^tunnel=wg-BG-1 endpoint=' || fail_setup 'retained tunnel'
+ctl fav add wg-BG-1 >/dev/null && ctl backup > "$RUN/backup" &&
+    grep -qx backed_up=1 "$RUN/backup" || fail_setup backup
+z="$WGS_BACKUP_ROOT/wg-shield-backup.zip"
+unzip -tq "$z" && unzip -p "$z" wg-BG-1.conf | cmp -s "$f" - || fail_setup verification
+# The documented Clear all and Restore sequence.
+ctl removeall >/dev/null && [ ! -e "$t" ] || fail_setup 'clear all'
+ctl restore > "$RUN/result"; rc=$?
+grep -E '^(ok|imported|skipped|favorites|error)=' "$RUN/result"
+if [ "$rc" = 0 ] && cmp -s "$f" "$t" && grep -qx wg-BG-1 "$WGS_DATA/favorites"; then exit 0; fi
+if [ "$rc" = 1 ] && [ ! -f "$t" ] && grep -q 'larger than 1 MB' "$RUN/result"; then exit 1; fi
+fail_setup 'unexpected restore result'
+;;
+mobile-route)
+# As tests/error_pace.sh and tests/harness.sh model mobile IPv6, the
+# default route names the device directly. Only this route disappears.
+sed -i 's/wlan0/rmnet0/g' "$RUN/netd" "$WGS_RT_TABLES"
+sed -i 's/Transports: WIFI/Transports: CELLULAR/' "$WGS_DUMPSYS"
+echo '100 INTERNET&NOT_RESTRICTED&TRUSTED&VALIDATED&NOT_SUSPENDED' > "$RUN/networks"
+echo 0 > "$WGS_PROC6/all/disable_ipv6"
+echo 'default dev rmnet0 metric 1024 pref medium' > "$RUN/ra"
+conf "$WGS_DL/wg-BG-1.conf" '[2001:db8::1]:51820'
+ctl set checks off >/dev/null && ctl set ks_error 1 >/dev/null || fail_setup settings
+ctl import wg-BG-1.conf >/dev/null && ctl set gpay 0 >/dev/null &&
+    ctl up wg-BG-1 >/dev/null && [ "$(st state)" = up ] || fail_setup 'initial tunnel'
+start_watch
+sleep 5
+check_watch
+[ "$(st state)" = up ] && [ "$(st endpoint)" = '[2001:db8::1]:51820' ] || fail_setup 'IPv6 endpoint'
+rm "$RUN/ra" || fail_setup 'withdraw route'
+if [ -f "$STATE/ev_ok" ]; then
+    printf '%s\n' 'Deleted default dev rmnet0 table rmnet0 metric 1024 pref medium' > "$RUN/ip.events"
+fi
+sleep 14
+check_watch
+ctl poll > "$RUN/poll" || fail_setup poll
+echo "After loss, state=$(st state) reason=$(st reason) poll=$(grep '^state=' "$RUN/poll")"
+if [ "$(st state)" = error ] && [ "$(st reason)" = endpoint_needs_ipv6 ]; then exit 0; fi
+[ "$(st state)" = up ] && grep -qx 'state=up' "$RUN/poll" || fail_setup 'unexpected state'
+ctl status >/dev/null && [ "$(st reason)" = endpoint_needs_ipv6 ] || fail_setup 'full check'
+echo 'Manual status detects endpoint_needs_ipv6'
+exit 1
+;;
+pay-deadline)
+# Change an unrelated setting just before Google's addresses are due.
+# Leave the real 60 s period, no resetprop and a continuously lit screen.
+printf 'echo "package:com.google.android.gms uid:10123"\n' >> "$WGS_PM"
+cat > "$WGS_PING" <<'PING'
+#!/bin/sh
+case "$*" in *payments-pa.googleapis.com*)
+    date +%s >> "$RUN/pay"
+    echo "PING payments-pa.googleapis.com ($(cat "$RUN/answer")) 56(84) bytes of data."
+    exit 0 ;;
+esac
+exit 1
+PING
+echo 192.0.2.10 > "$RUN/answer"
+ctl import wg-BG-1.conf >/dev/null && ctl set checks off >/dev/null &&
+    ctl up wg-BG-1 >/dev/null && [ "$(st state)" = up ] || fail_setup 'initial tunnel'
+has_rule() { grep -q "pref 5015 .*to $1/" "$STATE/rules.want"; }
+has_rule 192.0.2.10 && [ -s "$RUN/pay" ] || fail_setup 'first lookup'
+start_watch
+sleep 48
+check_watch
+echo 192.0.2.11 > "$RUN/answer"
+ctl set notify 0 >/dev/null || fail_setup setting
+sleep 27
+check_watch
+[ "$(st state)" = up ] && [ "$(st notify)" = 0 ] && [ "$(st gpay)" = 1 ] || fail_setup 'changed state'
+echo "Lookup times (seconds after first):"
+awk 'NR==1 { a=$1 } { print $1-a }' "$RUN/pay"
+has_rule 192.0.2.11 && exit 0
+[ "$(wc -l < "$RUN/pay")" = 1 ] || fail_setup 'unexpected lookup result'
+ctl status >/dev/null && has_rule 192.0.2.11 || fail_setup 'manual refresh'
+echo 'After 75 s the second address needed a manual check'
+exit 1
+;;
 *) fail_setup "no such case: $1" ;;
 esac

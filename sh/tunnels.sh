@@ -398,12 +398,6 @@ tun_import_one() {
     case "$name" in .*|"") name="tunnel_$name" ;; esac
     # cut after the prefix: tunnel_name_ok takes at most 40 characters
     name=$(printf '%s' "$name" | cut -c1-40)
-    # over 1 MB it is no tunnel (ctl.sh is_export): not read
-    if [ "$(stat -c %s "$src" 2>/dev/null || echo 0)" -gt 1048576 ]; then
-        printf '%s\n' "skipped=$base reason=larger than 1 MB"
-        wlog WARN "import: $base skipped - larger than 1 MB"
-        return 1
-    fi
     if ! tun_parse "$src"; then
         printf '%s\n' "skipped=$base reason=$T_ERR"    # not echo: mksh's echo reads the backslashes
         wlog WARN "import: $base skipped - $T_ERR"
@@ -462,7 +456,12 @@ tun_import() {
             [ "$found" = 1 ] || { echo "ok=0"; printf '%s\n' "error=no .conf files in $p"; return 1; }
             ;;
         *)
-            if tun_import_one "$p"; then ok=1; else bad=1; fi
+            # over 1 MB it is no tunnel (ctl.sh is_export): not read. Here only:
+            # a restore brings back every file that was stored
+            if [ "$(stat -c %s "$p" 2>/dev/null || echo 0)" -gt 1048576 ]; then
+                bad=1; printf '%s\n' "skipped=${p##*/} reason=larger than 1 MB"
+                wlog WARN "import: ${p##*/} skipped - larger than 1 MB"
+            elif tun_import_one "$p"; then ok=1; else bad=1; fi
             ;;
     esac
     [ "$ok" -gt 0 ] && echo "ok=1" || echo "ok=0"
