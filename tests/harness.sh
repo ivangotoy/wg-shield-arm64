@@ -234,13 +234,16 @@ want() { [ -z "$FILTER" ] || case "$1" in *"$FILTER"*) return 0 ;; *) return 1 ;
 # ---- cases -----------------------------------------------------------------------
 if want netchange; then
     echo "netchange: a network change while the lock is held, a new network while there is no default one"
-    # nc-ticks STATE OUT: the time (ms) of every tick of the watchdog, a line each
+    # nc-ticks STATE OUT: every tick of the watchdog, a line each: the time (ms) and the whole
+    # second of /proc/uptime it ended in - the watchdog counts in those: "in 2 s" comes 1 to 2 s
+    # later on a finer clock, but never before the second after the next (20 ms less for the
+    # rounding of both clocks)
     cat > "$FAKES/nc-ticks" <<'EOF'
 #!/usr/bin/env bash
-last=""
+last=""; read -r u _ < /proc/uptime; u=$(( $(date +%s%3N) - ${u/./}0 + 20 ))
 while [ -d "$1" ]; do
     s=$(stat -c '%s %.3Y' "$1/tick" 2>/dev/null)
-    case "$s" in ""|"0 "*) ;; *) s=${s#* }; s=${s//[!0-9]/}; [ "$s" = "$last" ] || { last=$s; echo "$s" >> "$2"; } ;; esac
+    case "$s" in ""|"0 "*) ;; *) s=${s#* }; s=${s//[!0-9]/}; [ "$s" = "$last" ] || { last=$s; echo "$s $(( (s - u) / 1000 ))" >> "$2"; } ;; esac
     sleep 0.05
 done
 EOF
@@ -279,6 +282,7 @@ if [ "$3" -gt 0 ]; then
 else
     sleep "$2"
     echo "gaps=$(awk 'NR > 1 { printf "%s%d", (NR > 2 ? " " : ""), ($1 - p) / 100 } { p = $1 }' "$B/ticks")"
+    echo "secs=$(awk 'NR > 1 { printf "%s%d", (NR > 2 ? " " : ""), $2 - p } { p = $2 }' "$B/ticks")"
     echo "recover=$(sed -n 's/^recover=//p' "$S/status")"
 fi
 kill "$w" $t 2>/dev/null; sleep 0.3
@@ -464,14 +468,15 @@ EOF
 
     # the watchdogs that ran next to all this
     wait "$nc_b1" "$nc_b2" "$nc_b3" "$nc_b4"
-    set -- $(nc_out plain gaps)
+    # nc_gap BOX N WHOLE TENTHS: the Nth gap: at least WHOLE of the watchdog's seconds, at most TENTHS / 10 s
+    nc_gap() { _g=$(nc_out "$1" gaps | cut -d' ' -f"$2"); _s=$(nc_out "$1" secs | cut -d' ' -f"$2"); [ -n "$_s" ] && [ "$_s" -ge "$3" ] && [ "$_g" -le "$4" ] && echo yes || echo "no ($_g, $_s s)"; }
     # (it is started three times first, each time with a tick)
-    while [ $# -gt 1 ] && [ "$1" -lt 90 ]; do shift; done
-    check "no network change, a source of events missing: a tick every 10 s" yes "$(nc_in "${1:-}" 99 120)"
+    set -- $(nc_out plain secs); n=1
+    while [ $# -gt 1 ] && [ "$1" -lt 9 ]; do shift; n=$((n + 1)); done
+    check "no network change, a source of events missing: a tick every 10 s" yes "$(nc_gap plain "$n" 10 120)"
     set -- $(nc_out events gaps)
-    check "no network change, events: 2 s to the second tick after the start, then none within 10 s" "yes " "$(nc_in "${1:-}" 19 35) ${2:-}"
-    set -- $(nc_out heal gaps)
-    check "a recovery under way: a tick every 2 s" "restart 1/2 yes yes" "$(nc_out heal recover) $(nc_in "${1:-}" 19 35) $(nc_in "${2:-}" 19 35)"
+    check "no network change, events: 2 s to the second tick after the start, then none within 10 s" "yes " "$(nc_gap events 1 2 35) ${2:-}"
+    check "a recovery under way: a tick every 2 s" "restart 1/2 yes yes" "$(nc_out heal recover) $(nc_gap heal 1 2 35) $(nc_gap heal 2 2 35)"
     check "the lock held for 5 s, no network change: no tick, still the holder's, no busy loop" "0 holder yes" "$(nc_out hold held) $(nc_in "$(nc_out hold cpu)" 0 49)"
     check "the lock free again after 5 s: a tick within 3.5 s" yes "$(nc_in "$(nc_out hold next)" 0 35)"
 
