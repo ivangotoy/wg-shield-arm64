@@ -188,17 +188,20 @@ feeds_alive() {
 }
 # (re)start what is not running (feeds_alive, on_event cleared the pid): three times,
 # then again after FULL s. EV_OK=0: a source is missing, keep the old pace
-EV_OK=0
+EV_OK=0; INO_TRIES=0
 feeds_check() {
     if [ "$FIFO_OK" = 1 ] && { [ -z "$MON_PID" ] || { [ -z "$INO_PID" ] && [ -n "$INO_BIN" ]; }; }; then
-        [ $((NOW - FEED_AT)) -ge "$FULL" ] && FEED_TRIES=0
-        if [ "$FEED_TRIES" -lt 3 ]; then
-            FEED_TRIES=$((FEED_TRIES + 1)); FEED_AT=$NOW; FEED_NEW=1
-            if [ -z "$MON_PID" ]; then
+        # counted for each: a file watcher that does not work here must not use
+        # up the tries of the network watch
+        [ $((NOW - FEED_AT)) -ge "$FULL" ] && { FEED_TRIES=0; INO_TRIES=0; }
+        if { [ -z "$MON_PID" ] && [ "$FEED_TRIES" -lt 3 ]; } || { [ -z "$INO_PID" ] && [ -n "$INO_BIN" ] && [ "$INO_TRIES" -lt 3 ]; }; then
+            FEED_AT=$NOW; FEED_NEW=1
+            if [ -z "$MON_PID" ] && [ "$FEED_TRIES" -lt 3 ]; then
+                FEED_TRIES=$((FEED_TRIES + 1))
                 if mon_start; then wlog INFO "watching network changes (ip monitor, pid $(cat "$STATE/monitor.pid" 2>/dev/null))"
                 elif [ "$FEED_TRIES" = 3 ]; then wlog WARN "cannot watch network changes - checking every $TICK s only"; fi
             fi
-            [ -n "$INO_PID" ] || [ -z "$INO_BIN" ] || ino_start
+            if [ -z "$INO_PID" ] && [ -n "$INO_BIN" ] && [ "$INO_TRIES" -lt 3 ]; then INO_TRIES=$((INO_TRIES + 1)); ino_start; fi
             set_now
         fi
     fi
@@ -258,6 +261,8 @@ on_event() {
         20:*from*|21:*from*|22:*from*) look_rules ;;
         [0-9]*:*from*|"Deleted "[0-9]*:*from*) : ;;       # other rules
         *" $IFACE: "*|*" $IFACE@"*|*"dev $IFACE "*|*"table $TABLE"*) look_rules ;;
+        # a router came or went: with an IPv6 server the tunnel may be cut off
+        *" via "*) case "$T_EPIP" in *:*) at_most TICK_AT $((TICKED + 2)) ;; esac ;;
         *paused_until|*failsafe_fired) nat_matters && { N_GAP=1; at_most N_AT $((NOW + 1)); } ;;
         *xtables.lock*|*s.lock) LOCK_OK=1; look_nat ;;
         *"	$S_ACTIVE.conf") [ -z "$S_ACTIVE" ] || TICK_AT=0 ;;
@@ -342,7 +347,9 @@ probe_done() {      # 0 = the result is there, in PROBE_RC
 live_next() {
     PING_AT=$NEVER
     if [ -f "$STATE/suspended" ]; then
-        if [ "$S_PROFILE" = always ] || screen_on; then PING_AT=$((NOW + LIVE_EVERY)); else PING_AT=$((NOW + 30)); fi
+        # counted from the last look: a pass in between must not push it away
+        if [ "$S_PROFILE" = always ] || screen_on; then PING_AT=$((PINGED + LIVE_EVERY)); else PING_AT=$((PINGED + 30)); fi
+        [ "$PING_AT" -ge "$NOW" ] || PING_AT=$NOW
         return
     fi
     if [ "$S_CHECKS" = off ]; then
@@ -381,7 +388,7 @@ live_next() {
 # does the DNS redirect matter now? (the tunnel captures and its config has a
 # DNS server, or a chain of ours is there)
 nat_matters() {
-    case "$ST_STATE" in up|handshaking|down) [ -n "$T_DNS" ] || [ -f "$STATE/dns.want" ] ;; *) return 1 ;; esac
+    case "$ST_STATE" in up|handshaking|down) [ -n "$T_DNS" ] || [ -f "$STATE/dns.want" ] || [ -d "$DNSC_MOD" ] ;; *) return 1 ;; esac
 }
 # the part of the firewall dns_ensure (sh/net.sh) decides on
 nat_now() {
@@ -431,7 +438,8 @@ n=0
 do_tick() {
     # before the lock: one that stays held must not keep the watchdog from ending
     if shutting_down; then wlog INFO "watchdog: shutdown"; exit 0; fi
-    if ! lock_try; then TICK_AT=$((NOW + 1)); return; fi    # ctl.sh is at work
+    # ctl.sh is at work; a new network is captured meanwhile, so listen already
+    if ! lock_try; then feeds_check; TICK_AT=$((NOW + 1)); return; fi
     # the firewall as it is BEFORE the pass: when the pass changes it, the next
     # look sees a difference and there is one more pass, but nothing is missed
     if nat_matters; then NAT_SEEN=$(nat_now); else NAT_SEEN=-; fi
@@ -455,15 +463,15 @@ do_tick() {
 # when is the next one needed, if nothing is reported until then?
 plan() {
     TICK_AT=$((NOW + FULL)); HS_AT=$NEVER
-    if heal_active || [ -f "$STATE/resumed_at" ]; then
-        TICK_AT=$((NOW + 2))        # a recovery's steps follow quickly
+    if { heal_active && [ ! -f "$STATE/suspended" ]; } || [ -f "$STATE/resumed_at" ]; then
+        TICK_AT=$((NOW + 2))        # a recovery's steps follow quickly (they wait while data is suspended)
     else
         case "$ST_STATE" in
             paused) [ -n "$ST_PAUSELEFT" ] && at_most TICK_AT $((NOW + ST_PAUSELEFT + 1)) ;;
             error) if [ "$ST_REASON" = endpoint_needs_ipv6 ]; then TICK_AT=$((NOW + TICK)); else TICK_AT=$((NOW + 60)); fi ;;
             up) # a network Android has not finished checking; Google Pay's addresses
                 case "$ST_NETS" in *checking*) TICK_AT=$((NOW + TICK)) ;; esac
-                if [ "$S_GPAY" = 1 ] && { [ "$S_PROFILE" = always ] || screen_on; }; then at_most TICK_AT $((NOW + GPAY_EVERY)); fi ;;
+                if [ "$S_GPAY" = 1 ] && { [ "$S_PROFILE" = always ] || [ -z "$SCR" ] || screen_on; }; then at_most TICK_AT $((NOW + GPAY_EVERY)); fi ;;
             handshaking|down)
                 if [ -z "$DEF" ]; then :            # its return is an event
                 elif [ "$ST_REASON" = suspended ]; then TICK_AT=$((NOW + 60))
@@ -477,6 +485,10 @@ plan() {
         # the package manager has not answered yet (early boot)
         [ -f "$STATE/exempt_uids" ] || at_most TICK_AT $((NOW + TICK)) ;;
     esac
+    # the DNS redirect could not be set (iptables refused): again, no event says when
+    # it would work (IPv6: a phone without its nat table never can, so less often)
+    [ -f "$STATE/dns.bad" ] && at_most TICK_AT $((NOW + TICK))
+    { [ -f "$STATE/dns6.bad" ] || [ -f "$STATE/dns6b.bad" ]; } && at_most TICK_AT $((NOW + 60))
     [ -d "$TEST_LOCK" ] && at_most TICK_AT $((NOW + 30))    # cleans up after a killed speed test
     # netd and Android go on for some seconds after a network change (table
     # names, routes, IPv6): one more pass
@@ -529,7 +541,8 @@ while :; do
         if live_result "$PROBE_RC"; then
             live_next
             # an answer in a recovery: finish it now, not at its next step
-            [ "$PROBE_RC" = 0 ] && heal_active && TICK_AT=0
+            # (also one that had given up: the kill switch blocks until then)
+            [ "$PROBE_RC" = 0 ] && [ -f "$STATE/heal" ] && TICK_AT=0
         else TICK_AT=0; fi
     fi
     if [ "$NOW" -ge "$TICK_AT" ]; then
@@ -560,6 +573,9 @@ while :; do
         elif [ $((NOW + 15)) -lt "$_next" ]; then _next=$((NOW + 15)); fi
         _next=$((_next - NOW))
         [ "$FIFO_OK" = 0 ] && [ "$_next" -gt 2 ] && _next=2
+        # a pause has a promised end: the timer of "read" stands still while the
+        # phone sleeps, /proc/uptime does not - so look at the clock every 10 s
+        [ -n "$ST_PAUSELEFT" ] && [ "$_next" -gt 10 ] && _next=10
         wait_event "$_next"
     fi
 done

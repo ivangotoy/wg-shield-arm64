@@ -110,11 +110,11 @@ net_caps() {
 # (TABLE_NAME: netd names a table after its interface; a number is looked up)
 net_dhcp() {
     case "$1" in
-        ""|*[!0-9]*) _dn=$1 ;;
-        *) _dn=$(awk -v n="$1" '$1 == n { print $2; exit }' "$RT_TABLES" 2>/dev/null) ;;
+        ""|*[!0-9]*) _nd=$1 ;;
+        *) _nd=$(awk -v n="$1" '$1 == n { print $2; exit }' "$RT_TABLES" 2>/dev/null) ;;
     esac
-    case "$_dn" in wlan*|swlan*|eth*|usb*|bt-pan*) unset _dn; return 0 ;; esac
-    unset _dn; return 1
+    case "$_nd" in wlan*|swlan*|eth*|usb*|bt-pan*) unset _nd; return 0 ;; esac
+    unset _nd; return 1
 }
 
 # net_suspended - 0 when Android has suspended the default network's data (no
@@ -181,7 +181,7 @@ nets_classify() {
                     "&&") _cl=checking ;;          # not in dumpsys (yet): captured, look again soon
                     *) _cl=outside ;;              # e.g. an MMS-only network
                 esac
-                [ "$_cl" = outside ] && net_dhcp "$4" && _cl=tunnel
+                [ "$_cl" = outside ] && net_dhcp "$4" && _cl=checking
             fi
             _body="$_body$1 $4 $_cl $5
 "
@@ -1348,7 +1348,7 @@ error_block() {
         rm -f "$STATE/loaded" "$STATE/tunnel.info" "$STATE/up_since" "$STATE/resolved_at" "$STATE/iftype" "$STATE/dead_at" "$STATE/live_probe_at" "$STATE/alive_at" "$STATE/live_paused" "$STATE/dns_srv" "$STATE/dns_fo_fail"
     fi
     dns_present && dns_del
-    rm -f "$STATE/dns.bad" "$STATE/dns6.bad" "$STATE/dns6b.bad"
+    rm -f "$STATE/dns.bad" "$STATE/dns6.bad" "$STATE/dns6b.bad" "$STATE/suspended" "$STATE/resumed_at"
     for _p in 5000 5001; do
         while "$IP" rule del pref "$_p" 2>/dev/null; do :; done
         while "$IP" -6 rule del pref "$_p" 2>/dev/null; do :; done
@@ -1409,6 +1409,10 @@ tunnel_ensure() {
         if iface_exists && [ "$(iface_kind)" != "$T_TYPE" ]; then
             "$IP" link del "$IFACE" 2>/dev/null
             wlog INFO "interface $IFACE recreated as $T_TYPE"
+        elif iface_exists && [ "$T_TYPE" = amneziawg ]; then
+            # awg setconf changes only the values a file names: one that is missing
+            # or empty (S4, Jc, ...) would stay the previous tunnel's
+            "$IP" link del "$IFACE" 2>/dev/null
         fi
         if ! iface_exists; then
             "$IP" link add "$IFACE" type "$(link_type "$T_TYPE")" 2>/dev/null || {

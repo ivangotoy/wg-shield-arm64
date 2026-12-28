@@ -438,7 +438,7 @@ EOF
     nc_domc() { WGS_DUMPSYS="$FAKES/dumpsys-dom" bash -c '. "$1/sh/common.sh"; . "$1/sh/tunnels.sh"; . "$1/sh/net.sh"; settings_load; detect_net; DEF=$2; NID=$3; rm -f "$STATE/nets"; if [ "$4" = susp ]; then : > "$STATE/susp_known"; net_suspended && echo suspended || echo no; else nets_classify; echo "$NETS_ST"; fi' sh "$MOD" "$1" "$2" "$3"; }
     cp "$STATE/nets" "$RUN/nc.nets"
     echo MMS > "$RUN/nc.dom"
-    check "a background Wi-Fi whose DHCP domain reads 'Capabilities: MMS' stays in the tunnel" yes "$(case ",$(nc_domc rmnet0 0x65 nets)," in *,wlan0/tunnel,*|*,1028/tunnel,*) echo yes ;; *) echo no ;; esac)"
+    check "a background Wi-Fi whose DHCP domain reads 'Capabilities: MMS' stays in the tunnel" yes "$(case ",$(nc_domc rmnet0 0x65 nets)," in *,wlan0/checking,*|*,1028/checking,*) echo yes ;; *) echo no ;; esac)"
     echo INTERNET > "$RUN/nc.dom"
     check "a default Wi-Fi whose DHCP domain reads 'Capabilities: INTERNET' is not taken for suspended" no "$(nc_domc wlan0 0x64 susp)"
     cp "$RUN/nc.nets" "$STATE/nets"; rm -f "$STATE/susp_known"
@@ -4167,6 +4167,36 @@ EOF
         SW_GOT="$SW_GOT$st: rc=$? $(tr '\n' ' ' < "$SW/calls")| "
     done
     check "release workflow: no child of the Checkout, Build or Release step gets a runner token (FORGEJO_TOKEN, GITHUB_TOKEN, ACTIONS_RUNTIME_TOKEN, ACTIONS_ID_TOKEN_REQUEST_TOKEN); the Release step's curl gets no token, module-ci.sh RELEASE_TOKEN alone; module-ci.sh build gets GITHUB_ACTIONS, GITHUB_ENV and GITHUB_PATH" "Checkout: rc=0 git= git= | Build: rc=0 bash= bash-cmd=GITHUB_ACTIONS,GITHUB_ENV,GITHUB_PATH, | Release: rc=0 curl= bash=RELEASE_TOKEN, bash-cmd=GITHUB_ACTIONS,GITHUB_ENV,GITHUB_PATH, | " "$SW_GOT"
+fi
+
+if want watchdog; then
+    echo "watchdog: what it does without being told, each case in a sandbox of its own (tests/watchdog.sh)"
+    mkdir -p "$RUN/wd"
+    wd_cases="answer-after-failure call-recovery dns-owner dns-retry locked-start lost-router monitor-retry screen-pay wifi-validation empty-s4 large-import"
+    for c in $wd_cases; do
+        ( cd "$REPO" && WD_TMP="$RUN/wd" TSH="$TSH" bash tests/watchdog.sh "$c" > "$RUN/wd/$c.out" 2>&1 < /dev/null; echo "$?" > "$RUN/wd/$c.rc" ) &
+    done
+    # these two build the network of this file for themselves, in a copy
+    for c in pause_sleep error_pace; do
+        mkdir -p "$RUN/wd/$c.d"
+        tar -C "$REPO" --exclude=./tests/.run --exclude=./.git -cf - . | tar -C "$RUN/wd/$c.d" -xf -
+        ( cd "$RUN/wd/$c.d" && env -u WGS_IN_NS -u WGS_UIDS -u RUN -u STATE bash "tests/$c.sh" > "$RUN/wd/$c.out" 2>&1 < /dev/null; echo "$?" > "$RUN/wd/$c.rc" ) &
+    done
+    wait
+    wd_is() { check "$2" 0 "$(cat "$RUN/wd/$1.rc")$([ "$(cat "$RUN/wd/$1.rc")" = 0 ] || tail -n 2 "$RUN/wd/$1.out" | tr '\n' ' ')"; }
+    wd_is answer-after-failure "a recovery that had given up: the first answer through the tunnel ends it at once"
+    wd_is call-recovery "a call during a recovery: noticed that data is back, the recovery goes on"
+    wd_is dns-owner "a tunnel without DNS=: DNSCrypt Proxy taking the DNS over is noticed"
+    wd_is dns-retry "the DNS redirect was refused once: tried again without an event"
+    wd_is locked-start "started while the lock is held: a new network is captured already"
+    wd_is lost-router "an IPv6 server and the IPv6 router goes: noticed"
+    wd_is monitor-retry "a file watcher that never works does not use up the network watch's restarts"
+    wd_is screen-pay "no resetprop, checks off, the screen comes on: the Google Pay addresses are looked up"
+    wd_is wifi-validation "LAN DNS through the tunnel: a Wi-Fi not checked yet stays out, whatever its domain says"
+    wd_is empty-s4 "AmneziaWG: an empty S4 after a switch is the default, not the previous tunnel's"
+    wd_is pause_sleep "a pause the phone slept through ends on time"
+    wd_is error_pace "an error after a call: the slow pace, no pass every 2 s"
+    wd_is large-import "a .conf over 1 MB: refused by the import as well"
 fi
 
 if want ci_release; then

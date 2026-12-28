@@ -398,6 +398,12 @@ tun_import_one() {
     case "$name" in .*|"") name="tunnel_$name" ;; esac
     # cut after the prefix: tunnel_name_ok takes at most 40 characters
     name=$(printf '%s' "$name" | cut -c1-40)
+    # over 1 MB it is no tunnel (ctl.sh is_export): not read
+    if [ "$(stat -c %s "$src" 2>/dev/null || echo 0)" -gt 1048576 ]; then
+        printf '%s\n' "skipped=$base reason=larger than 1 MB"
+        wlog WARN "import: $base skipped - larger than 1 MB"
+        return 1
+    fi
     if ! tun_parse "$src"; then
         printf '%s\n' "skipped=$base reason=$T_ERR"    # not echo: mksh's echo reads the backslashes
         wlog WARN "import: $base skipped - $T_ERR"

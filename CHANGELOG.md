@@ -12,6 +12,10 @@ WG Shield stops only its own processes.
 
 * **Upstream 2.10.2, 2.11 and 2.12 are in** (their sections in the changelog): the tunnel waits during a phone call on the other SIM, the watchdog sleeps until something changes, only the module's own processes are stopped. With Google Pay around the tunnel on (the default here) a full check also runs once a minute while the tunnel is up
 * **Kill switch: the text a Wi-Fi sends about itself no longer lets apps around the tunnel** - its DHCP domain could read like the properties of a mobile operator's special network, and apps bound to that Wi-Fi then went around the tunnel
+* **A pause ends on time when the phone sleeps** - with the watchdog of 2.11 it went on until the phone had been awake for the rest of it
+* **A call during a recovery, and an answer after one that had given up** - the watchdog notices both within seconds
+* **DNS through the tunnel** is set again when the phone's firewall refused it once
+* **An AmneziaWG tunnel after another** no longer keeps values the new file leaves out
 * **A burst of network changes no longer hides one** - when the system drops reports because there are too many, the watchdog now checks everything
 * **Kill switch: app lookups stay in the tunnel while the module looks a server up** - with 1.1.1.1, 1.0.0.1 or 8.8.8.8 as the tunnel's DNS they could take rule 5001 out through your network; the rule now takes only queries without a network's mark
 * **Kill switch: a network that comes while there is no default network yet stays in the tunnel** - the next check removed its rules again

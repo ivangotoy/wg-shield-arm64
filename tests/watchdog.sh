@@ -1,0 +1,441 @@
+#!/usr/bin/env bash
+# watchdog.sh CASE - one case of the watchdog (service.sh) and the import with a
+# modelled network: stand-ins for ip, inotifyd and dumpsys, no real routing.
+# Run from the repository root (tests/harness.sh -k watchdog runs them all).
+# 0 = right, 1 = the fault is there, 2 = could not run
+fail_setup() { printf 'Cannot test: %s\n' "$*" >&2; exit 2; }
+[ -f tests/harness.sh ] && [ -f sh/net.sh ] || fail_setup 'run at repository root'
+RUN=$(mktemp -d "${WD_TMP:-${TMPDIR:-/tmp}}/case.XXXXXXXX") || fail_setup scratch
+trap 'rm -rf "$RUN"' EXIT
+REPO=$PWD
+# Reuse the project's fake Android tools, environment and sample config.
+# As in the harness, isolate the CLI in a user and network namespace.
+[ -n "$TSH" ] || TSH=$(command -v bash)
+unshare -rn true || fail_setup unshare
+FAKES="$RUN/fakes"
+mkdir -p "$FAKES" || fail_setup 'fakes'
+sed -n '/^# ---- fakes /,/^# ---- the fake network:/p; /^conf() {/,/^}/p' tests/harness.sh > "$RUN/fixtures"
+. "$RUN/fixtures" || fail_setup 'harness'
+[ -x "$WGS_DUMPSYS" ] && [ -f "$MOD/ctl.sh" ] && [ "$STATE" = "$RUN/data/state" ] || fail_setup 'fixture layout'
+unset WGS_HEAL_WAIT
+export RUN WGS_STATE="$STATE" WGS_IP="$FAKES/ip" WGS_RESETPROP="$RUN/no-resetprop" WGS_INOTIFYD="$FAKES/inotifyd"
+mkdir -p "$STATE" "$WGS_SYSNET" || fail_setup 'state'
+ctl() { unshare -rn $TSH "$MOD/ctl.sh" "$@"; }
+st() { sed -n "s/^$1=//p" "$STATE/status" 2>/dev/null; }
+conf "$WGS_DL/wg-BG-1.conf" 203.0.113.10:51820
+# Model netd's listing and link lifetime on disk. No host routing operations.
+cat > "$WGS_IP" <<'IP'
+#!/bin/bash
+case "$1" in
+ monitor|-) exec 7<>"$RUN/${0##*/}.events"; while IFS= read -r msg <&7; do printf '%s\n' "$msg"; done; exit ;;
+ -6) fam=6; shift ;;
+ -4) fam=4; shift ;;
+esac
+fam=${fam:-4}
+link="$WGS_SYSNET/wgs0"
+case "$*" in
+ 'link show wgs0') [ -d "$link" ] || exit 1; echo '10: wgs0: <UP,LOWER_UP>' ;;
+ 'link add wgs0 '*) mkdir "$link" ;;
+ 'link del wgs0') rm -rf "$link" ;;
+ 'rule') [ "$fam" = 4 ] && cat "$RUN/netd"
+    awk -v f="-$fam" '$1==f {print $5 ": from all " substr($0,index($0,"iif lo"))}' "$WGS_STATE/rules.want" 2>/dev/null; exit 0 ;;
+ 'rule del '*) exit 2 ;;
+ 'route show table 1028 default') [ "$fam" = 6 ] && cat "$RUN/ra" 2>/dev/null ;;
+ 'route show table 51820') if [ "$fam" = 4 ]; then
+    [ ! -d "$link" ] || echo 'default dev wgs0'
+    echo 'unreachable default metric 4096'
+    fi ;;
+esac
+IP
+cp "$WGS_IP" "$WGS_INOTIFYD"
+chmod 755 "$WGS_IP" "$WGS_INOTIFYD"
+mkfifo "$RUN/ip.events" "$RUN/inotifyd.events" || fail_setup fifo
+printf '%s\n' '16000: from all fwmark 0x10064/0x1ffff iif lo lookup wlan0' '31000: from all fwmark 0x0/0xffff iif lo lookup wlan0' > "$RUN/netd"
+date +%s > "$STATE/fake_hs"
+wd=
+cleanup() {
+    if [ -n "$wd" ]; then
+        kill "$wd" 2>/dev/null
+        wait "$wd" 2>/dev/null
+    fi
+    rm -rf "$RUN"
+}
+trap cleanup EXIT
+start_watch() {
+    rm -f "$STATE/tick"
+    $TSH "$MOD/service.sh" </dev/null > "$RUN/watch.log" 2>&1 & wd=$!
+    for ((i=0;i<80;i++)); do
+        if [ -s "$STATE/tick" ] && [ -s "$STATE/monitor.pid" ]; then return 0; fi
+        sleep 0.1
+    done
+    fail_setup 'watchdog startup'
+}
+check_watch() {
+    kill -0 "$wd" && kill -0 "$(cat "$STATE/monitor.pid")" || fail_setup 'watchdog stopped'
+}
+case "$1" in
+answer-after-failure)
+ctl import wg-BG-1.conf >/dev/null && ctl set gpay 0 >/dev/null &&
+    ctl up wg-BG-1 >/dev/null && [ "$(st state)" = up ] || fail_setup 'initial tunnel'
+# A tunnel that has answered before. Two restarts gave no traffic.
+ctl set checks 5 >/dev/null || fail_setup checks
+echo wg-BG-1 > "$STATE/pingable"
+echo "$(( $(date +%s) - 300 ))" > "$STATE/fake_hs"
+for step in 1 2; do
+    ctl status >/dev/null
+    [ "$(st recover)" = "restart $step/2" ] || fail_setup "restart $step"
+    # Advance only the saved recovery step's age past its 10-second budget.
+    sed -i "s/^at=.*/at=$(( $(cut -d. -f1 /proc/uptime) - 12 ))/" "$STATE/heal"
+done
+ctl status >/dev/null
+[ "$(st recover)" = failed ] || fail_setup 'no failed recovery'
+date +%s > "$STATE/fake_hs"
+ctl status >/dev/null
+[ "$(st reason)" = no_answer ] && [ ! -e "$STATE/dead_at" ] || fail_setup 'waiting for traffic'
+cat > "$WGS_PING" <<'PING'
+#!/bin/sh
+[ -f "$RUN/answers" ] || exit 1
+echo replied >> "$RUN/replies"
+PING
+start_watch
+sleep 13
+[ "$(st recover)" = failed ] || fail_setup 'recovered without a reply'
+touch "$RUN/answers"
+for ((i=0;i<220;i++)); do [ -s "$STATE/alive_at" ] && break; sleep 0.1; done
+[ -s "$RUN/replies" ] && [ -s "$STATE/alive_at" ] || fail_setup 'no successful live probe'
+# Longer than an old 10-second maintenance pass. No manual tick or page.
+sleep 13
+check_watch
+printf '13 seconds after the answer: %s %s %s\n' "$(st state)" "$(st reason)" "$(st recover)"
+[ "$(st state)" = up ] && [ ! -f "$STATE/heal" ] && exit 0
+[ "$(st recover)" = failed ] && [ "$(st reason)" = no_answer ] || fail_setup 'unexpected result'
+ctl status >/dev/null && [ "$(st state)" = up ] && [ ! -f "$STATE/heal" ] || fail_setup 'manual check'
+echo 'Manual check cleared failed recovery'
+exit 1
+;;
+call-recovery)
+sed -i 's/wlan0/rmnet0/g' "$RUN/netd" "$WGS_RT_TABLES"
+mobile() {
+    printf '100 INTERNET&NOT_RESTRICTED&TRUSTED&VALIDATED%s\n' "$1" > "$RUN/networks"
+}
+mobile '&NOT_SUSPENDED'
+sed -i 's/Transports: WIFI/Transports: CELLULAR/' "$WGS_DUMPSYS"
+ctl import wg-BG-1.conf >/dev/null && ctl set gpay 0 >/dev/null &&
+    ctl up wg-BG-1 >/dev/null && [ "$(st state)" = up ] || fail_setup 'initial tunnel'
+# A restart is in progress when a voice call suspends the same data network.
+# No change of radio type, no resetprop, no further actions from the page.
+echo "$(( $(date +%s) - 300 ))" > "$STATE/fake_hs"
+ctl status >/dev/null
+[ "$(st recover)" = 'restart 1/2' ] || fail_setup 'first recovery step'
+mobile ''
+start_watch
+if grep -q '^susp_tick()' sh/recover.sh; then
+    [ "$(st reason)" = suspended ] || fail_setup 'call not detected'
+fi
+# Restore data and a fresh handshake. Both the ping and handshake now work.
+printf '#!/bin/sh\nexit 0\n' > "$WGS_PING"
+mobile '&NOT_SUSPENDED'
+date +%s > "$STATE/fake_hs"
+before=$(cat "$STATE/tick")
+sleep 13
+check_watch
+[ "$(( $(cat "$STATE/tick") - before ))" -ge 8 ] || fail_setup 'not enough watchdog passes'
+printf 'After hangup: state=%s reason=%s recovery=%s\n' "$(st state)" "$(st reason)" "$(st recover)"
+if [ -f "$STATE/suspended" ] && [ -f "$STATE/heal" ] && [ "$(st reason)" = suspended ]; then exit 1; fi
+[ "$(st state)" = up ] && [ -z "$(st reason)" ] && [ ! -f "$STATE/heal" ] || fail_setup 'unexpected recovery result'
+exit 0
+;;
+dns-owner)
+# A supported tunnel without DNS= uses the phone's resolver.
+sed -i '/^DNS =/d' "$WGS_DL/wg-BG-1.conf"
+mkdir -p "$WGS_MODULES/dnscrypt-proxy-android" "$RUN/adb/dnscrypt-proxy/state" "$WGS_IPT_DIR"
+export WGS_XTLOCK="$RUN/xtables.lock"
+touch "$WGS_XTLOCK"
+ctl import wg-BG-1.conf >/dev/null && ctl set gpay 0 >/dev/null &&
+    ctl up wg-BG-1 >/dev/null && [ "$(st state)" = up ] || fail_setup 'initial tunnel'
+[ "$(st dns)" = network ] || fail_setup 'initial resolver'
+start_watch
+sleep 5
+# The sibling takes over DNS. Send both events service.sh watches.
+echo '-A OUTPUT -p udp --dport 53 -j DNAT --to-destination 127.0.0.1:53' > "$WGS_IPT_DIR/nat"
+if [ -e "$STATE/ev_ok" ]; then
+    printf 'w\t%s\nd\t%s\tpaused_until\n' "$WGS_XTLOCK" "$RUN/adb/dnscrypt-proxy/state" > "$STATE/events"
+fi
+sleep 13
+check_watch
+ctl poll > "$RUN/poll" || fail_setup 'poll'
+grep -qx 'watchdog=running' "$RUN/poll" && grep -qx 'state=up' "$RUN/poll" || fail_setup 'poll state'
+echo "Poll and status file before manual check: $(grep '^dns=' "$RUN/poll") $(st dns)"
+ctl status >/dev/null && [ "$(st dns)" = dnscrypt ] || fail_setup 'full check must detect DNSCrypt'
+echo "After manual check: dns=$(st dns)"
+grep -qx 'dns=dnscrypt' "$RUN/poll" && exit 0
+grep -qx 'dns=network' "$RUN/poll" || fail_setup 'unexpected resolver'
+exit 1
+;;
+dns-retry)
+# The phone briefly refuses an iptables append. Reads, cleanup and
+# the event feeds work throughout. Afterward nothing changes in the table
+# until the module tries again.
+mv "$WGS_IPT" "$WGS_IPT.real" || fail_setup 'iptables fixture'
+cat > "$WGS_IPT" <<'IPT'
+#!/bin/sh
+case "$*" in *'-A OUTPUT -j wgs_dns')
+    if [ -e "$RUN/busy" ]; then echo failed >> "$RUN/tries"; exit 1; fi
+    echo retry >> "$RUN/tries" ;;
+esac
+exec "$0.real" "$@"
+IPT
+chmod +x "$WGS_IPT"
+touch "$RUN/busy"
+export WGS_XTLOCK="$RUN/xtables.lock"
+touch "$WGS_XTLOCK"
+ctl import wg-BG-1.conf >/dev/null && ctl set gpay 0 >/dev/null &&
+    ctl up wg-BG-1 >/dev/null && [ "$(st state)" = up ] || fail_setup 'initial tunnel'
+start_watch
+sleep 6
+check_watch
+[ "$(st dns)" = network ] && [ -s "$STATE/dns.bad" ] &&
+    [ "$(grep -c failed "$RUN/tries")" -ge 2 ] || fail_setup 'initial redirect failure'
+rm "$RUN/busy"
+if [ -f "$STATE/ev_ok" ]; then
+    printf 'w\t%s\n' "$WGS_XTLOCK" > "$STATE/events"
+fi
+sleep 14
+check_watch
+[ "$(st state)" = up ] || fail_setup state
+echo "After the tool recovered: dns=$(st dns) retries=$(grep -c retry "$RUN/tries")"
+redirected() { [ "$(st dns)" = tunnel ] && grep -qx -- '-A OUTPUT -j wgs_dns' "$WGS_IPT_DIR/nat"; }
+redirected && exit 0
+[ "$(st dns)" = network ] && ! grep -q retry "$RUN/tries" || fail_setup 'unexpected retry result'
+ctl status >/dev/null && redirected || fail_setup 'control pass'
+echo 'Manual status installed the redirect'
+exit 1
+;;
+locked-start)
+ctl import wg-BG-1.conf >/dev/null && ctl set gpay 0 >/dev/null &&
+    ctl up wg-BG-1 >/dev/null && [ "$(st state)" = up ] || fail_setup 'initial tunnel'
+# ctl restart starts the service even if it could not take the lock.
+[ "$(cut -d'|' -f5 "$STATE/rules.key")" = 1 ] || fail_setup 'kill switch'
+mkdir "$STATE/lock" && echo $$ > "$STATE/lock/pid" || fail_setup 'hold lock'
+rm -f "$STATE/tick"
+$TSH "$MOD/service.sh" </dev/null > "$RUN/watch.log" 2>&1 & wd=$!
+sleep 3
+[ "$(cat "$STATE/watchdog.pid")" = "$wd" ] && kill -0 "$wd" || fail_setup 'startup'
+rule='16000: from all fwmark 0x10065/0x1ffff iif lo lookup rmnet0'
+echo '1029 rmnet0' >> "$WGS_RT_TABLES"
+echo '101 INTERNET&NOT_RESTRICTED&TRUSTED&VALIDATED' >> "$RUN/networks"
+echo "$rule" >> "$RUN/netd"
+# As with an event arriving before ip monitor subscribes, no backlog.
+exec 8<>"$RUN/ip.events"
+echo "$rule" >&8
+exec 8>&-
+sleep 3
+[ -f "$STATE/lock/pid" ] && [ ! -f "$STATE/tick" ] || fail_setup 'lock lost'
+both() {
+    grep -q '^-4 rule add pref 5022 .*0x65/0xffff' "$1" 2>/dev/null &&
+    grep -q '^-6 rule add pref 5022 .*0x65/0xffff' "$1" 2>/dev/null
+}
+if both "$STATE/rules.fast"; then echo 'Both captures requested under lock'; rc=0
+elif [ ! -s "$STATE/monitor.pid" ]; then echo 'No monitor and no capture under lock'; rc=1
+else fail_setup 'monitor present but no event processed'; fi
+rm -rf "$STATE/lock"
+for ((i=0;i<80;i++)); do
+    if [ -s "$STATE/tick" ] && [ -s "$STATE/monitor.pid" ] && both "$STATE/rules.want"; then
+        check_watch; echo 'Both captures requested after unlock'; exit "$rc"
+    fi
+    sleep 0.1
+done
+fail_setup 'normal pass after unlock'
+;;
+lost-router)
+# An already connected dual-stack Wi-Fi loses only its IPv6 router.
+# Same netId, same IPv4 default, no change to the phone's IPv6 setting.
+echo 0 > "$WGS_PROC6/all/disable_ipv6"
+echo 'default via fe80::1 dev wlan0 proto ra metric 1024 pref medium' > "$RUN/ra"
+conf "$WGS_DL/wg-BG-1.conf" '[2001:db8::1]:51820'
+ctl set checks off >/dev/null && ctl set ks_error 1 >/dev/null || fail_setup settings
+ctl import wg-BG-1.conf >/dev/null && ctl set gpay 0 >/dev/null &&
+    ctl up wg-BG-1 >/dev/null && [ "$(st state)" = up ] || fail_setup 'initial tunnel'
+start_watch
+sleep 5
+check_watch
+[ "$(st state)" = up ] && [ "$(st endpoint)" = '[2001:db8::1]:51820' ] || fail_setup 'IPv6 endpoint'
+rm "$RUN/ra"
+if [ -f "$STATE/ev_ok" ]; then
+    printf '%s\n' 'Deleted default via fe80::1 dev wlan0 table wlan0 proto ra metric 1024 pref medium' > "$RUN/ip.events"
+fi
+sleep 14
+check_watch
+ctl poll > "$RUN/poll" || fail_setup poll
+echo "After loss: state=$(st state) reason=$(st reason) poll=$(grep '^state=' "$RUN/poll")"
+if [ "$(st state)" = error ] && [ "$(st reason)" = endpoint_needs_ipv6 ]; then exit 0; fi
+[ "$(st state)" = up ] && grep -qx 'state=up' "$RUN/poll" || fail_setup 'unexpected state'
+ctl status >/dev/null && [ "$(st reason)" = endpoint_needs_ipv6 ] || fail_setup 'full check'
+echo 'Manual status detects endpoint_needs_ipv6'
+exit 1
+;;
+monitor-retry)
+ctl import wg-BG-1.conf >/dev/null && ctl set gpay 0 >/dev/null &&
+    ctl up wg-BG-1 >/dev/null && [ "$(st state)" = up ] || fail_setup 'initial tunnel'
+# A file watcher that exits on startup, as in netchange, and a working
+# network monitor. The latter exits only once, well after startup.
+printf '#!/bin/sh\necho try >> "$RUN/ino"\nexit 1\n' > "$WGS_INOTIFYD"
+ctl set checks off >/dev/null || fail_setup checks
+start_watch
+sleep 6
+check_watch
+m=$(cat "$STATE/monitor.pid")
+tr '\0' ' ' < "/proc/$m/cmdline" | grep -qF "$WGS_IP monitor " || fail_setup 'monitor identity'
+echo "File watcher attempts: $(grep -c try "$RUN/ino" 2>/dev/null || echo 0)"
+before=$(cat "$STATE/tick")
+kill "$m" || fail_setup 'simulate one monitor exit'
+# Wait longer than the ordinary fallback interval as well.
+sleep 14
+kill -0 "$wd" && [ "$(cat "$STATE/tick")" -gt "$before" ] || fail_setup 'no maintenance pass'
+current=$(cat "$STATE/monitor.pid" 2>/dev/null)
+if [ -n "$current" ] && [ "$current" != "$m" ]; then
+    check_watch
+    echo 'Network monitor restarted'
+    exit 0
+fi
+if [ -s "$RUN/ino" ] && [ "$(wc -l < "$RUN/ino")" -ge 3 ] && ! kill -0 "$m" 2>/dev/null; then
+    echo 'No replacement network monitor after 14s despite maintenance'
+    exit 1
+fi
+fail_setup 'monitor exit or file watcher failures not observed'
+;;
+screen-pay)
+# Battery, checks off, Google Pay on. Event feeds work, resetprop is absent.
+printf '#!/bin/sh\ncase "$1" in sys.boot_completed) echo 1;; debug.tracing.screen_state) cat "$RUN/screen";; esac\n' > "$WGS_GETPROP"
+printf 'echo "package:com.google.android.gms uid:10123"\n' >> "$WGS_PM"
+cat > "$WGS_PING" <<'PING'
+#!/bin/sh
+echo "$*" >> "$RUN/pings"
+echo "PING payments-pa.googleapis.com (192.0.2.10) 56(84) bytes of data."
+PING
+echo 1 > "$RUN/screen"
+ctl import wg-BG-1.conf >/dev/null && ctl set checks off >/dev/null &&
+    ctl up wg-BG-1 >/dev/null && [ "$(st state)" = up ] || fail_setup 'initial tunnel'
+start_watch
+sleep 5
+[ -s "$STATE/gpay_uid" ] && [ ! -f "$RUN/pings" ] || fail_setup 'expected screen off and Pay installed'
+echo 2 > "$RUN/screen"
+# Keep the real 60 s refresh and leave room for an old timer tick.
+sleep 73
+check_watch
+[ "$(st state)" = up ] && [ "$(st gpay)" = 1 ] && [ "$(st checks)" = off ] || fail_setup 'settings'
+echo "Pay lookups with screen on: $(grep -c payments-pa "$RUN/pings" 2>/dev/null || true)"
+grep -q 'pref 5015 .*192.0.2.10/' "$STATE/rules.want" && exit 0
+[ ! -s "$RUN/pings" ] || fail_setup 'unexpected ping result'
+# A full pass on exactly this phone must produce the missing rule.
+ctl status >/dev/null && grep -q 'pref 5015 .*192.0.2.10/' "$STATE/rules.want" || fail_setup 'control pass'
+echo 'The first manual status immediately installed 5015'
+exit 1
+;;
+wifi-validation)
+# Mobile data default, a newly joined Wi-Fi still being validated by Android.
+# Use the DHCP-domain example from the project's netchange fixture.
+printf '%s\n' '16000: from all fwmark 0x10064/0x1ffff iif lo lookup wlan0' \
+ '16000: from all fwmark 0x10065/0x1ffff iif lo lookup rmnet0' \
+ '31000: from all fwmark 0x0/0xffff iif lo lookup rmnet0' > "$RUN/netd"
+echo "1029 rmnet0" >> "$WGS_RT_TABLES"
+cat > "$WGS_DUMPSYS" <<'DUMP'
+#!/bin/sh
+[ "$1" = connectivity ] || exit 0
+echo '  NetworkAgentInfo{network{101}  handle{1}  ni{X CONNECTED} lp{{InterfaceName: rmnet0 Domains: null}} nc{[ Transports: CELLULAR Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_SUSPENDED&VALIDATED ]}}'
+echo "  NetworkAgentInfo{network{100}  handle{1}  ni{X CONNECTED} lp{{InterfaceName: wlan0 Domains: $(cat "$RUN/domain") MTU: 1500}} nc{[ Transports: WIFI Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_SUSPENDED ]}}"
+DUMP
+echo null > "$RUN/domain"
+ctl set landns 1 >/dev/null || fail_setup landns
+ctl import wg-BG-1.conf >/dev/null && ctl set gpay 0 >/dev/null &&
+    ctl up wg-BG-1 >/dev/null && [ "$(st state)" = up ] || fail_setup 'initial tunnel'
+[ "$(st dns_lan)" = rmnet0 ] && [[ "$(st nets)" == *wlan0/checking* ]] || fail_setup 'Wi-Fi control'
+echo "Ordinary domain: $(st nets) LAN DNS=$(st dns_lan)"
+# Repeat the initial classification, changing only the domain field.
+echo 'Capabilities: MMS' > "$RUN/domain"
+rm -f "$STATE/nets"
+ctl status >/dev/null && [ "$(st state)" = up ] && [ "$(st dns)" = tunnel ] || fail_setup 'status'
+echo "Other domain: $(st nets) LAN DNS=$(st dns_lan)"
+if grep -q '^-A wgs_dns -o wlan0 .*--dport 53 -j DNAT' "$WGS_IPT_DIR/nat"; then
+    grep -q '^-A wgs_dns -m mark --mark 0x64/0xffff -j RETURN' "$WGS_IPT_DIR/nat" && exit 0
+    echo 'LAN DNS includes the unvalidated Wi-Fi, with no RETURN for its mark'
+    exit 1
+fi
+[ "$(st dns_lan)" = rmnet0 ] || fail_setup 'unexpected LAN DNS state'
+exit 0
+;;
+empty-s4)
+# Compare one profile from cold and after a same-type switch.
+# Model just S4, like tests/harness.sh tunfile. v3.1.20260812 in
+# amneziawg-tools src/config.c and src/ipc-linux.h rejects a bare S4=
+# and sends S4 only if present. In the corresponding kernel src/netlink.c
+# only WGDEVICE_A_S4 updates transport_padding. Link deletion clears it.
+unset WGS_LINKTYPE
+export WGS_AWG_SYS="$RUN/awgsys" WGS_AWG="$FAKES/awg"
+mkdir "$WGS_AWG_SYS" || fail_setup 'module directory'
+cat > "$WGS_AWG" <<'AWG'
+#!/bin/sh
+case "$1" in
+  setconf)
+    f="$WGS_SYSNET/$2/s4"
+    [ -d "$WGS_SYSNET/$2" ] || exit 1
+    line=$(sed -n '/^S4[[:space:]]*=/p' "$3")
+    if [ -n "$line" ]; then
+        val=$(printf '%s' "${line#*=}" | tr -d '[:space:]')
+        case "$val" in '') echo 'empty' >> "$RUN/refused"; exit 1 ;; *[!0-9]*) exit 1 ;; esac
+        echo "$val" > "$f"
+    fi ;;
+  show) [ "$3" != latest-handshakes ] || echo "peer $(date +%s)" ;;
+esac
+exit 0
+AWG
+chmod 755 "$WGS_AWG"
+for n in 1 2; do
+    conf "$WGS_DL/wg-BG-$n.conf" "203.0.113.1$n:51820"
+    value=16; [ "$n" = 1 ] || value=""
+    sed -i "/^Address/a Jc = 4\nJmin = 40\nJmax = 70\nS1 = 50\nS2 = 60\nS4 = $value" "$WGS_DL/wg-BG-$n.conf"
+    ctl import "wg-BG-$n.conf" >/dev/null || fail_setup 'import'
+done
+result() {
+    if [ "$(st state)" = up ] && [ "$(st type)" = amneziawg ]; then
+        cat "$WGS_SYSNET/wgs0/s4" 2>/dev/null || echo default
+    elif [ "$(st reason)" = awg_setconf_failed ] && [ -s "$RUN/refused" ]; then echo rejected
+    else echo unexpected; fi
+}
+ctl up wg-BG-2 >/dev/null || fail_setup cold
+cold=$(result)
+ctl down >/dev/null && ctl up wg-BG-1 >/dev/null && [ "$(result)" = 16 ] || fail_setup 'first profile'
+ctl switch wg-BG-2 >/dev/null || fail_setup switch
+warm=$(result)
+echo "Profile 2 S4 from cold=$cold after switch=$warm"
+case "$cold/$warm" in
+    default/16|0/16) exit 1 ;;
+    rejected/rejected) [ "$(wc -l < "$RUN/refused")" -eq 2 ] || fail_setup 'rejection'; exit 0 ;;
+    default/default|0/0|default/0|0/default) exit 0 ;;
+    *) fail_setup 'unrecognized comparison' ;;
+esac
+;;
+large-import)
+# The documented command-line import accepts a path in Download.
+# A rejected import must not install a tunnel. If accepted, the file
+# must be deletable by the CLI as the success message requests.
+file="$WGS_DL/wg-BG-1.conf"
+awk 'BEGIN { for (i=0;i<16384;i++) printf "# %064d\n",i }' >> "$file" || fail_setup 'large sample'
+[ "$(stat -c %s "$file")" -gt 1048576 ] || fail_setup size
+conf "$WGS_DL/small.conf" 203.0.113.20:51820
+ctl files | grep -q '|small.conf$' && ctl delfile small.conf >/dev/null || fail_setup 'small control'
+ctl files | grep -q '|wg-BG-1.conf$' && echo 'Listed in Download' || echo 'Hidden in Download'
+if ! ctl import "$file" > "$RUN/result"; then
+    grep -qx 'ok=0' "$RUN/result" && [ ! -e "$WGS_DATA/tunnels/wg-BG-1.conf" ] && exit 0
+    fail_setup import
+fi
+cmp -s "$file" "$WGS_DATA/tunnels/wg-BG-1.conf" && grep -q '^note=delete the export' "$RUN/result" || fail_setup 'import confirmation'
+echo 'Imported whole file and requested deletion'
+ctl delfile wg-BG-1.conf > "$RUN/delete"
+[ ! -e "$file" ] && grep -qx 'ok=1' "$RUN/delete" && exit 0
+grep -q '^error=not a tunnel export' "$RUN/delete" && [ -f "$file" ] || fail_setup deletion
+echo 'Deletion refused, export remains in Download'
+exit 1
+;;
+*) fail_setup "no such case: $1" ;;
+esac
