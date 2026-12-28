@@ -1403,6 +1403,7 @@ tunnel_ensure() {
         fi
         "$IP" addr flush dev "$IFACE" 2>/dev/null
         "$IP" addr add "$T_ADDR" dev "$IFACE" 2>/dev/null
+        "$IP" link set "$IFACE" mtu "${T_MTU:-1420}" 2>/dev/null   # a wgs0 that is up already: not set below
         info_save
         rm -f "$STATE/dns_srv" "$STATE/dns_fo_fail"   # DNS: the first server again
         rm -f "$STATE/gpay_at"                         # Google Pay: look the addresses up again
