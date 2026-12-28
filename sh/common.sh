@@ -13,10 +13,11 @@ MODDIR="${WGS_MODDIR:-/data/adb/modules/wg-shield}"
 #     settings.conf   active / last tunnel, kill switch, the other settings
 #     tunnels/        imported tunnels with their keys (root only)
 #     favorites       favorite tunnel names (2.4+)
+#     speedtest       last speed test result per server address
 #     trusted_wifi    Wi-Fi names the tunnel stays off on (ctl.sh trust), a
 #                     line per name: "<hex of its bytes> <name, newlines as spaces>"
 #     logs/           wg-shield.log (+ .1)
-#     state/          runtime, cleared at boot; state/status = contract for
+#     state/          runtime, cleared at boot except caches; state/status = contract for
 #                     the sibling modules
 DATA="${WGS_DATA:-/data/adb/wg-shield}"
 STATE="${WGS_STATE:-$DATA/state}"
@@ -473,7 +474,7 @@ reason_words() {
 module_desc() {  # keep the manager's description line in sync with the state
     prop="$MODDIR/module.prop"
     [ -w "$prop" ] || return 0
-    if [ "$ST_REASON" = suspended ]; then d="🟡 Mobile data suspended (phone call?) · $ST_TUNNEL"
+    if [ "$ST_REASON" = suspended ]; then d="🟡 Mobile data paused by the phone (a call?) · $ST_TUNNEL"
     else case "$ST_STATE" in
         up) d="🟢 Protected · $ST_TUNNEL$( [ "$ST_TYPE" = amneziawg ] && echo ' (AmneziaWG)')" ;;
         handshaking)

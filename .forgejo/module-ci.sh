@@ -129,6 +129,9 @@ if [ "$MODE" = build ]; then
     cd "$WORK"; load_conf .forgejo/module-ci.conf
     rm -rf "$OUT"; mkdir -p "$OUT"
     git checkout -q -B main "$BASE_SHA"
+    # zip follows a symlink: the module would hold a file from outside the tree
+    LINKS="$(git ls-tree -r "$BASE_SHA" | sed -n 's/^120000 [^\t]*\t//p')"
+    [ -z "$LINKS" ] || die "symlinks in the tree, nothing built: $LINKS"
     printf '.ci-out/\n.ci-home/\n' >> .git/info/exclude
     DESC=""
     if ! declare -F prebuilt >/dev/null && [ -n "$UPSTREAM_URL" ]; then
@@ -209,22 +212,25 @@ git_auth() {
      export GIT_CONFIG_COUNT=$((n + 1)) "GIT_CONFIG_KEY_$n=http.extraHeader" "GIT_CONFIG_VALUE_$n=$(auth)"
      git "$@")
 }
-# last_vc - the highest versionCode released so far: main's UPDATE_JSON_PATH (none = 0, an
-# object without versionCode = 0, anything else that is not a whole number fails) and the
-# "versionCode N" line this script writes into every release body (published releases, all
-# pages; a list that cannot be read fails), read only in the body's first paragraph: the
-# lines this script writes, not the changelog text after them. Runs in the release clone.
-last_vc() {
-    local m=0 p page r
-    if git cat-file -e "HEAD:$UPDATE_JSON_PATH" 2>/dev/null; then
-        m="$(git show "HEAD:$UPDATE_JSON_PATH" | python3 -I -c 'import json,sys
+# json_vc - the versionCode in main's UPDATE_JSON_PATH (none = 0, an object without versionCode
+# = 0, anything else that is not a whole number fails). Runs in the release clone.
+json_vc() {
+    git cat-file -e "HEAD:$UPDATE_JSON_PATH" 2>/dev/null || { echo 0; return 0; }
+    git show "HEAD:$UPDATE_JSON_PATH" | python3 -I -c 'import json,sys
 try: d=json.load(sys.stdin)
 except Exception: sys.exit("not JSON")
 if not isinstance(d,dict): sys.exit("not a JSON object")
 v=d.get("versionCode",0)
 if type(v) is not int or v<0: sys.exit("versionCode %r is not a whole number" % (v,))
-print(v)')" || { log "$UPDATE_JSON_PATH on main: unreadable"; return 1; }
-    fi
+print(v)' || { log "$UPDATE_JSON_PATH on main: unreadable"; return 1; }
+}
+# last_vc - the highest versionCode released so far: json_vc and the
+# "versionCode N" line this script writes into every release body (published releases, all
+# pages; a list that cannot be read fails), read only in the body's first paragraph: the
+# lines this script writes, not the changelog text after them. Runs in the release clone.
+last_vc() {
+    local m p page r
+    m="$(json_vc)" || return 1
     for p in $(seq 1 100); do
         page="$(api GET "/releases?draft=false&limit=50&page=$p")" || { log "release list page $p: no answer"; return 1; }
         r="$(printf '%s' "$page" | python3 -I -c 'import json,re,sys
@@ -327,6 +333,8 @@ if [ "$UPS" = 1 ] && [ -n "$SYNC_ROOT_PROP" ]; then
     [ "$(printf '%s\n' "$UP_BASE" | grep -c .)" -le 1 ] || die "upstream $UPSTREAM_BRANCH has several merge bases with $SRC_SHA (it moved during the run): dispatch the release again"
     if [ -n "$UP_BASE" ] && git show "$UP_BASE:$SYNC_ROOT_PROP" > "$REL/up.prop" 2>/dev/null; then
         UP_VERSION="$(prop_get version "$REL/up.prop")"
+        # it names the release, the tag and update.json, and upstream alone chose this text
+        case "$UP_VERSION" in *[!A-Za-z0-9._-]*) die "upstream ${UP_BASE:0:12} has an odd version line: nothing published" ;; esac
     fi
     log "upstream ${UP_BASE:0:12} has version '$UP_VERSION'"
 fi
@@ -483,6 +491,9 @@ pushed=0
 for attempt in 1 2 3 4 5; do
     git_auth fetch -q origin main
     git checkout -q -B main FETCH_HEAD
+    # a newer release may have landed meanwhile: its update.json stays
+    MAIN_VC="$(json_vc)" || die "$UPDATE_JSON_PATH on main cannot be read: not changed"
+    [ "$MAIN_VC" -le "$VC" ] || die "$UPDATE_JSON_PATH on main names versionCode $MAIN_VC, above this release's $VC: not changed"
     mkdir -p "$(dirname "$UPDATE_JSON_PATH")"
     python3 -I - "$UPDATE_JSON_PATH" "$VERSION" "$VC" "$ZIP_URL" "$CHANGELOG_URL" <<'PY'
 import json, sys

@@ -685,7 +685,7 @@ function healText(st) {
 const TYPE = t => t === 'amneziawg' ? 'AmneziaWG' : t === 'wireguard' ? 'WireGuard' : '';
 
 function renderBanner(st) {
-  if (st.watchdog !== 'running') { setBanner('b-error', 'Watchdog not running - nothing is being maintained. Reboot the phone.'); return; }
+  if (st.watchdog !== 'running') { setBanner('b-error', 'Watchdog not running - nothing is being maintained. Settings → Restart WG Shield.'); return; }
   const tn = esc(st.tunnel);
   if (st.reason === 'suspended') { setBanner('b-warn', 'Mobile data paused by the phone (a call?)'); return; }
   switch (st.state) {

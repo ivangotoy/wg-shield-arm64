@@ -387,7 +387,27 @@ EOF
     nc_hold; : > "$RUN/nc.off"; n=$(nc_n); nc_def 1029 1028
     check "shutdown, a change while the lock is held: the watchdog ends by itself, no tick" "yes 0" "$(nc_gone "$nc_w") $(( $(nc_n) - n ))"
     rm -f "$RUN/nc.off"; kill "$nc_w" 2>/dev/null; nc_free
-    nc_def 1028 1029
+    nc_def 1028 1029; ctl status >/dev/null
+
+    # an ip whose monitor reports nothing by itself: it prints $RUN/nc.mon, or says like the real one,
+    # on stderr alone, that the kernel dropped messages ($RUN/nc.lost)
+    cat > "$FAKES/ip-lost" <<EOF
+#!/bin/sh
+case "\$*" in *monitor*) ;; *) exec "$WGS_IP" "\$@" ;; esac
+while :; do
+    [ -f "$RUN/nc.mon" ] && { cat "$RUN/nc.mon"; rm -f "$RUN/nc.mon"; }
+    [ -f "$RUN/nc.lost" ] && { rm -f "$RUN/nc.lost"; echo "netlink receive error No buffer space available (105)" >&2; }
+    sleep 0.1
+done
+EOF
+    chmod 755 "$FAKES/ip-lost"
+    WGS_IP="$FAKES/ip-lost" nc_wd; sleep 2.5
+    n=$(nc_n); echo "3000::/64 dev wlan0 table 1028 metric 1024 pref medium" > "$RUN/nc.mon"; sleep 2.5
+    check "an IPv6 route whose address begins like a cut rule number: no tick" "0 taken" "$(( $(nc_n) - n )) $([ -f "$RUN/nc.mon" ] && echo waiting || echo taken)"
+    nc_def 1029 1028; sleep 1; b=$(nc_dev 203.0.113.10); : > "$RUN/nc.lost"
+    check "ip monitor lost messages (the new default network among them): looked at all, the tunnel follows" "wlan0 yes" "$b $(nc_follow rmnet0 40)"
+    kill "$nc_w" 2>/dev/null; nc_gone "$nc_w" >/dev/null
+    nc_def 1028 1029; ctl status >/dev/null
 
     # B4: Wi-Fi the default, mobile data in the background (101, permission 1), carrier
     # service networks (102, 103: permission 3 and 2), an MMS one without internet (104)
@@ -406,6 +426,22 @@ EOF
     nets="1028/default,1029/tunnel,1029/outside,1029/outside,1029/outside"
     check "with a default network: status key nets" "$nets" "$(st nets)"
     check "with a default network: mobile data in the tunnel (IPv6 blocked), the carrier's and the MMS network outside" "wgs0 blocked rmnet0 rmnet0 rmnet0" "$(nc_dev 1.1.1.1 mark 0x50065) $(nc_dev 2001:db8:5::1 mark 0x50065) $(nc_out3)"
+    # a Wi-Fi in the background whose DHCP domain reads like the capabilities of an MMS network (AOSP's
+    # line: lp{... Domains: <text> ...} before nc{...}), then as the default network, "suspended"
+    cat > "$FAKES/dumpsys-dom" <<EOF
+#!/bin/sh
+[ "\$1" = connectivity ] || exit 0
+echo "  NetworkAgentInfo{network{101}  handle{1}  ni{X CONNECTED} lp{{InterfaceName: rmnet0 Domains: null}} nc{[ Transports: CELLULAR Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_SUSPENDED&VALIDATED ]}}"
+echo "  NetworkAgentInfo{network{100}  handle{1}  ni{X CONNECTED} lp{{InterfaceName: wlan0 Domains: Capabilities: \$(cat "$RUN/nc.dom") MTU: 1500}} nc{[ Transports: WIFI Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED&NOT_SUSPENDED&VALIDATED ]}}"
+EOF
+    chmod 755 "$FAKES/dumpsys-dom"
+    nc_domc() { WGS_DUMPSYS="$FAKES/dumpsys-dom" bash -c '. "$1/sh/common.sh"; . "$1/sh/tunnels.sh"; . "$1/sh/net.sh"; settings_load; detect_net; DEF=$2; NID=$3; rm -f "$STATE/nets"; if [ "$4" = susp ]; then : > "$STATE/susp_known"; net_suspended && echo suspended || echo no; else nets_classify; echo "$NETS_ST"; fi' sh "$MOD" "$1" "$2" "$3"; }
+    cp "$STATE/nets" "$RUN/nc.nets"
+    echo MMS > "$RUN/nc.dom"
+    check "a background Wi-Fi whose DHCP domain reads 'Capabilities: MMS' stays in the tunnel" yes "$(case ",$(nc_domc rmnet0 0x65 nets)," in *,wlan0/tunnel,*|*,1028/tunnel,*) echo yes ;; *) echo no ;; esac)"
+    echo INTERNET > "$RUN/nc.dom"
+    check "a default Wi-Fi whose DHCP domain reads 'Capabilities: INTERNET' is not taken for suspended" no "$(nc_domc wlan0 0x64 susp)"
+    cp "$RUN/nc.nets" "$STATE/nets"; rm -f "$STATE/susp_known"
     rules=$(nc_rules)
     check "same networks: no dumpsys call at the next ticks" "0 0" "$(nc_calls) $(nc_calls)"
     ip rule add pref 16000 fwmark 0x10069/0x1ffff iif lo lookup 1029
@@ -2024,11 +2060,11 @@ EOF
         check "next run, another commit: refused, no source folder" "1 no" "$(fr) $([ -d "$BF/w/src" ] && echo yes || echo no)"
         echo 1111111111111111111111111111111111111111 > "$BF/head"
         check "the pinned commit: taken" "0 yes no" "$(fr) $([ -f "$BF/w/src/source.c" ] && echo yes || echo no) $([ -e "$BF/w/src.part" ] && echo yes || echo no)"
-        check "the checked folder: marked with its pins, reused by the next run" "sha 1111111111111111111111111111111111111111 0" "$(cat "$BF/w/src/.wgs-checked" 2>/dev/null) $(fr)"
-        echo "sha 2222222222222222222222222222222222222222" > "$BF/w/src/.wgs-checked"
-        check "a folder checked against other pins: refused, kept" "1 yes" "$(fr) $([ -f "$BF/w/src/source.c" ] && echo yes || echo no)"
-        rm -f "$BF/w/src/.wgs-checked"
-        check "a folder without the mark (older build.sh, by hand): refused, kept" "1 yes" "$(fr) $([ -f "$BF/w/src/source.c" ] && echo yes || echo no)"
+        # (.wgs-checked: the mark by which an older build.sh took a folder as checked)
+        echo planted > "$BF/w/src/planted.c"; echo "sha 1111111111111111111111111111111111111111" > "$BF/w/src/.wgs-checked"
+        check "a folder that is there already, also one marked as checked: fetched anew, nothing of it left" "0 yes no" "$(fr) $([ -f "$BF/w/src/source.c" ] && echo yes || echo no) $([ -e "$BF/w/src/planted.c" ] || [ -e "$BF/w/src/.wgs-checked" ] && echo yes || echo no)"
+        : > "$BF/co.fail"
+        check "a folder that is there already, no source to be had: the run stops, the folder is not used" "1 no" "$(fr) $([ -d "$BF/w/src" ] && echo yes || echo no)"
     fi
 fi
 
@@ -4162,6 +4198,9 @@ if want ci_release; then
     check "release: a commit lands on main between the update.json fetch and its push: fetched again, update.json and the release notes file committed on top of it, the job passes" "push_race: build_rc=0 release_rc=0 released=1.1-ci3 6 pushes=2 main=update.json: 1.1-ci3 (versionCode 6)|foreign commit foreign_kept=yes module_prop=version=1.1-ci3 versionCode=6 notes=section changelog=raw/branch/main/RELEASE_NOTES.md files=RELEASE_NOTES.md,module.prop,update.json" "$(echo "$out" | grep '^push_race: ')"
     check "release: the update.json push lands, its reply is lost: the retry finds it on main, no second commit, the job passes" "push_lost: build_rc=0 release_rc=0 released=1.1-ci3 6 pushes=1 main=update.json: 1.1-ci3 (versionCode 6) foreign_kept=no module_prop=version=1.1-ci3 versionCode=6 notes=section changelog=raw/branch/main/RELEASE_NOTES.md files=RELEASE_NOTES.md,module.prop,update.json" "$(echo "$out" | grep '^push_lost: ')"
     check "build step, upstream has a commit main does not hold: stopped before build() runs, nothing merged, no zip" "up_new: build_rc=1 refused=1 builds=0 main_at_base=yes zip=no" "$(echo "$out" | grep '^up_new: ')"
+    check "release: a newer release's update.json lands on main before this one's push: it stays, the job fails" "push_newer: build_rc=0 release_rc=1 builds=1 posts=1 update_json=1.2-ci4 60" "$(echo "$out" | grep '^push_newer: ')"
+    check "release: upstream's version line is no plain version: stopped before any release is made" "up_oddver: build_rc=0 release_rc=1 builds=1 posts=0 update_json=1.0-ci2 5" "$(echo "$out" | grep '^up_oddver: ')"
+    check "build step: a symlink in the tree: stopped before build() runs" "tree_link: build_rc=1 release_rc=- builds=0 posts=0 update_json=1.0-ci2 5" "$(echo "$out" | grep '^tree_link: ')"
     check "build and release, main merged upstream by hand: named after upstream's version, published at the dispatched commit, main gains only the update.json commit" "up_merged: build_rc=0 release_rc=0 released=1.1-ci3 6 target=base main_parent=base desc=1" "$(echo "$out" | grep '^up_merged: ')"
     check "build step: a token or other variable of the caller never reaches the build user, the listed ones do" "build_env: rc=0 token=0 other=0 server_url=1 home=1" "$(echo "$out" | grep '^build_env: ')"
     check "build step in a runner: build() sees the runner's file-command files owner-only; it wrote BASH_ENV and a PATH entry into them: the step fails after the build" "cmd_files: rc=1 mode_in_build=600 refused=1 builds=1 kills=1" "$(echo "$out" | grep '^cmd_files: ')"

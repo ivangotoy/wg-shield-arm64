@@ -103,6 +103,20 @@ net_caps() {
         }'
 }
 
+# net_dhcp TABLE_NAME - 0 for a network whose dumpsys line holds text the
+# network itself chose (DHCP domain, Wi-Fi name: "Capabilities: MMS" fits in
+# both). Such a network is never let out of the tunnel, or taken for
+# suspended, on what that line says; both are about mobile networks only.
+# (TABLE_NAME: netd names a table after its interface; a number is looked up)
+net_dhcp() {
+    case "$1" in
+        ""|*[!0-9]*) _dn=$1 ;;
+        *) _dn=$(awk -v n="$1" '$1 == n { print $2; exit }' "$RT_TABLES" 2>/dev/null) ;;
+    esac
+    case "$_dn" in wlan*|swlan*|eth*|usb*|bt-pan*) unset _dn; return 0 ;; esac
+    unset _dn; return 1
+}
+
 # net_suspended - 0 when Android has suspended the default network's data (no
 # NOT_SUSPENDED capability): the network stays up with its address and its
 # rules, but carries nothing. Usual reason: a phone call on the other SIM, or
@@ -113,6 +127,7 @@ net_caps() {
 net_suspended() {
     _sn=${NID:-$(cut -d'|' -f2 "$STATE/rules.key" 2>/dev/null)}
     [ -n "$_sn" ] || { unset _sn; return 1; }
+    net_dhcp "${DEF:-$(cut -d'|' -f1 "$STATE/rules.key" 2>/dev/null)}" && { unset _sn; return 1; }
     _sc=$(net_caps | awk -v n="$(( _sn ))" '$1 == n { print $2; exit }')
     unset _sn
     case "&$_sc&" in
@@ -166,6 +181,7 @@ nets_classify() {
                     "&&") _cl=checking ;;          # not in dumpsys (yet): captured, look again soon
                     *) _cl=outside ;;              # e.g. an MMS-only network
                 esac
+                [ "$_cl" = outside ] && net_dhcp "$4" && _cl=tunnel
             fi
             _body="$_body$1 $4 $_cl $5
 "
@@ -230,7 +246,7 @@ wifi_name() {
 }
 # trust_check - 0 and ST_WIFI (the name as listed) when the default network
 # is a trusted Wi-Fi. A trusted name is asked at every tick; an answer that is
-# not one again after NETS_RECHECK s, or at once when the network changed
+# not one again at the first tick after NETS_RECHECK s, or at once when the network changed
 # ($STATE/wifi_no; ctl.sh trust drops it when the list changes)
 trust_check() {
     ST_WIFI=""
@@ -868,7 +884,7 @@ resolve_host() {
 # its own queries already go through the tunnel. When it is paused or in
 # failsafe its DNAT is gone and the tunnel's DNS takes over.
 # Every read is iptables-save (no xtables lock: wg-quick and other modules
-# fail while someone holds it); iptables is called only to change rules.
+# fail while someone holds it); iptables is called only to change rules and by service.sh ino_start.
 #
 # LAN DNS through the tunnel (setting LANDNS=1, off by default; IPv4): the
 # router of a Wi-Fi sees every name the phone looks up, because its resolver
@@ -1589,7 +1605,7 @@ wgs_tick() {
                     age=$(( now - hs )); [ "$age" -lt 0 ] && age=0
                     ST_HSAGE=$age
                     if [ "$age" -le "$DOWN_AFTER" ]; then ST_STATE=up; else ST_STATE=down; ST_REASON=no_handshake; fi
-                    # handshakes, but nothing answers through the tunnel (sh/recover.sh live_check)
+                    # handshakes, but nothing answers through the tunnel (sh/recover.sh live_result)
                     if [ "$ST_STATE" = up ] && live_dead "$hs"; then ST_STATE=down; ST_REASON=no_answer; fi
                 else
                     since=$(( $(mono_now) - $(cat "$STATE/up_since" 2>/dev/null || mono_now) ))

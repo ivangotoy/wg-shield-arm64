@@ -40,8 +40,8 @@
 # no server can answer then, so missing answers and handshakes say nothing
 # about the tunnel. No restart, no switch, no notification: the status gets
 # reason suspended and the tunnel stays as it is; a recovery already under way
-# waits. $STATE/suspended holds the network's netId meanwhile; live_check
-# looks every few seconds whether data is back, and the tunnel then has
+# waits. $STATE/suspended holds the network's netId meanwhile; live_due
+# looks at every check whether data is back, and the tunnel then has
 # HEAL_WAIT s to answer ($STATE/resumed_at) before a missing one counts again.
 #
 # State: $STATE/heal (key=value): orig cur step at tried done notified def
@@ -111,7 +111,7 @@ susp_end() {
 }
 # susp_tick - called by heal_tick: 0 = suspended (or just back), nothing to
 # repair in this tick. dumpsys is asked only when a recovery is about to
-# start or is running; live_check notices the end.
+# start or is running; live_due notices the end.
 susp_tick() {
     if [ -f "$STATE/suspended" ]; then
         # another network, or none, meanwhile
@@ -140,7 +140,7 @@ susp_tick() {
     return 1
 }
 
-# dns_fo_check DNS - called by live_check when the tunnel answered its ping;
+# dns_fo_check DNS - called by live_probe when the tunnel answered its ping;
 # DNS = the status key dns. 0 when the active DNS server was changed (tick
 # now: the tick redirects to it). Writes only its own files (no lock):
 #   dns_fo_at    when the last question was asked
@@ -153,7 +153,7 @@ dns_fo_check() {
     _fn=$(mono_now)
     _fl=$(cat "$STATE/dns_fo_at" 2>/dev/null)
     case "$_fl" in ""|*[!0-9]*) : ;; *) [ $(( _fn - _fl )) -ge "$DNS_FO_EVERY" ] || { unset _fa _fn _fl; return 1; } ;; esac
-    # busybox with nslookup and timeout (asked once per watchdog)
+    # busybox with nslookup and timeout (asked at every question: the watchdog runs this in a subshell)
     if [ -z "$DNS_FO_BB" ]; then
         DNS_FO_BB=no
         [ -x "$BB" ] && _fl=$("$BB" --list 2>/dev/null) &&
@@ -266,9 +266,8 @@ live_due() {
     # 30 = every 30 s; while down every 15 s (5) / 30 s (30, 15 during a
     # recovery) is enough;
     # a recovery in progress is followed at every call (each step has only
-    # HEAL_WAIT s to answer). A network change or the screen coming on
-    # removes live_probe_at = check at once. (LIVE_NOW=1: service.sh keeps
-    # these times itself)
+    # HEAL_WAIT s to answer). No live_probe_at = check at once.
+    # (LIVE_NOW=1: service.sh keeps these times itself)
     _iv=0
     if [ "$_st" != up ]; then
         _iv=15; [ "$S_CHECKS" = 30 ] && ! heal_active && _iv=30
@@ -525,7 +524,7 @@ heal_tick() {
                         return 0
                     fi
                     # everything failed before: with the kill switch on, the ping
-                    # (every 15 s while down) says when it works again; off, nothing
+                    # (every 15 or 30 s while down) says when it works again; off, nothing
                     # is pinged while down, so a new handshake has to do
                     if [ "$S_KILLSWITCH" = 1 ]; then ST_STATE=down; ST_REASON=no_answer; return 0; fi
                 fi

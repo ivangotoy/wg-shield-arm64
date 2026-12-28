@@ -20,9 +20,11 @@
 #                  network change never waits for it
 # Timers only for what has no event: WireGuard's 180 s handshake limit (looked
 # at when it could run out), the ping (CHECKS, as set), the end of a pause, a
-# network Android is still checking, a tunnel that is not up yet, and one
-# full pass every FULL s to be safe.
-# A source that does not work on this phone: the pass every 10 s, as before.
+# network Android is still checking, a tunnel that is not up yet, the Google
+# Pay lookups (GPAY_EVERY s, while up), a Wi-Fi that has not said a trusted
+# name (its first minute), and one full pass every FULL s to be safe.
+# No ip monitor or no inotifyd: the pass every 10 s, as before. No resetprop:
+# the screen is asked for instead.
 # A pass that finds the lock held (a WebUI poll) is tried again every second
 # until it could run: a network change is never used up by it.
 MODDIR=${0%/*}
@@ -92,7 +94,8 @@ feed() {
         trap '_q=1; [ -z "$_c" ] || { kill "$_c" 2>/dev/null; exit 0; }' TERM INT
         trap - EXIT
         _tag=$1; shift
-        "$@" >&3 2>/dev/null </dev/null &
+        # ip monitor says on stderr, and only there, that the kernel dropped messages for it
+        if [ "$_tag" = monitor ]; then "$@" >&3 2>&3 </dev/null & else "$@" >&3 2>/dev/null </dev/null & fi
         _c=$!
         [ -z "$_q" ] || { kill "$_c" 2>/dev/null; exit 0; }
         echo "$_tag $_c" >> "$FEEDS"
@@ -248,8 +251,11 @@ on_event() {
         13000:*|16000:*|31000:*|"Deleted 13000:"*|"Deleted 16000:"*|"Deleted 31000:"*)
             NETEV=1; capture_new "$1" ;;
         50[0-9][0-9]:*from*|"Deleted 50"[0-9][0-9]:*from*) look_rules ;;
-        3000:*|6000:*|1000:*|0*:*) NETEV=1 ;;             # cut
-        20:*|21:*|22:*) look_rules ;;
+        # changes were lost, nobody knows which: look at all, 2 s after the last pass at the earliest
+        *"netlink receive error"*|*"(105)") at_most TICK_AT $((TICKED + 2)) ;;
+        # cut (an IPv6 route, "3000::/64 dev ...", begins the same: only a rule has "from")
+        3000:*from*|6000:*from*|1000:*from*|0*:*from*) NETEV=1 ;;
+        20:*from*|21:*from*|22:*from*) look_rules ;;
         [0-9]*:*from*|"Deleted "[0-9]*:*from*) : ;;       # other rules
         *" $IFACE: "*|*" $IFACE@"*|*"dev $IFACE "*|*"table $TABLE"*) look_rules ;;
         *paused_until|*failsafe_fired) nat_matters && { N_GAP=1; at_most N_AT $((NOW + 1)); } ;;

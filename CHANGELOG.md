@@ -10,13 +10,17 @@ WG Shield stops only its own processes.
 
 ### Fork fixes after 2.10.1-ci34
 
+* **Upstream 2.10.2, 2.11 and 2.12 are in** (their sections in the changelog): the tunnel waits during a phone call on the other SIM, the watchdog sleeps until something changes, only the module's own processes are stopped. With Google Pay around the tunnel on (the default here) a full check also runs once a minute while the tunnel is up
+* **Kill switch: the text a Wi-Fi sends about itself no longer lets apps around the tunnel** - its DHCP domain could read like the properties of a mobile operator's special network, and apps bound to that Wi-Fi then went around the tunnel
+* **A burst of network changes no longer hides one** - when the system drops reports because there are too many, the watchdog now checks everything
 * **Kill switch: app lookups stay in the tunnel while the module looks a server up** - with 1.1.1.1, 1.0.0.1 or 8.8.8.8 as the tunnel's DNS they could take rule 5001 out through your network; the rule now takes only queries without a network's mark
 * **Kill switch: a network that comes while there is no default network yet stays in the tunnel** - the next check removed its rules again
 * **A network change during a WebUI check is followed within a second or so**, not at the next check 10 s later
-* **Restart WG Shield keeps working after the manager app is closed** - the new watchdog belonged to the app's process group and could be stopped with it
+* **Restart WG Shield keeps working after the manager app is closed** - the new watchdog belonged to the app's control group (cgroup) and could be stopped with it
 * **Tunnel files with the WireGuard app's app list, or with AmneziaWG settings left empty, can be switched on** - the app list is ignored (the Log says so), an empty setting is left out (an empty `HeaderProtectionKey` is still refused at the import)
 * **`PersistentKeepalive = 0` or `off` counts as not set (25 s is used)** - an idle tunnel was taken for dead, and with the kill switch off it never came up
 * **A switch takes the new tunnel's `MTU`** - it kept the one of the tunnel before
+* **A `.conf` file over 1 MB in Download is not read** - it is no tunnel, and a very large one could use up the phone's memory
 
 ---
 

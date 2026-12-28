@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# WG Shield Arm64 - the single CLI (the WebUI will call only this).
+# WG Shield Arm64 - the single CLI (the WebUI calls only this).
 # Output: key=value lines. Private keys (and AmneziaWG header protection
 # keys) are never printed.
 
@@ -104,7 +104,9 @@ zip_list() {  # names inside a zip
 }
 
 # an export we can import: a zip with .conf files, or a .conf with [Interface]
+# (any app with file access can put one there: over 1 MB it is no tunnel, and not read)
 is_export() {
+    case "$1" in *.conf|*.CONF) [ "$(stat -c %s "$1" 2>/dev/null || echo 0)" -le 1048576 ] || return 1 ;; esac
     case "$1" in
         *.zip|*.ZIP) zip_list "$1" | grep -qiE '\.conf$' ;;
         *.conf|*.CONF) grep -qi '^[[:space:]]*\[interface\]' "$1" 2>/dev/null ;;
@@ -199,9 +201,9 @@ route_dev() {
     echo "${_d:-blocked}"
 }
 
-# run one tick now under the lock (the watchdog does the same every 10 s),
+# run one tick now under the lock (as the watchdog does when something changes),
 # after a change that is saved already (up, resume): a lock that stays busy
-# does not undo it - the watchdog applies it at its next check
+# does not undo it - the watchdog is woken and applies it
 tick_now() {
     lock_get 20 || { wake_watchdog; fail "busy - the change is saved, the watchdog applies it at its next check"; }
     wgs_tick

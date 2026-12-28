@@ -274,6 +274,12 @@ fi
 # lands, its reply is lost (git fails)
 if [ "\$net" = push ] && [ ! -e "\$CI_FAKE/raced" ]; then
     case "\${CI_FAKE_MODE:-}" in
+        push_newer)
+            : > "\$CI_FAKE/raced"
+            "$(command -v git)" clone -q "\$CI_FAKE_BARE" "\$CI_FAKE/foreign" &&
+            printf '{"version": "1.2-ci4", "versionCode": 60}\\n' > "\$CI_FAKE/foreign/update.json" &&
+            "$(command -v git)" -C "\$CI_FAKE/foreign" -c user.name=Other -c user.email=other@example.invalid commit -q -am 'update.json: 1.2-ci4 (versionCode 60)' &&
+            "$(command -v git)" -C "\$CI_FAKE/foreign" push -q origin HEAD:refs/heads/main || { echo "push_newer: no foreign commit (example)" >&2; exit 1; } ;;
         push_race)
             : > "\$CI_FAKE/raced"
             "$(command -v git)" clone -q "\$CI_FAKE_BARE" "\$CI_FAKE/foreign" &&
@@ -489,6 +495,25 @@ for mode in push_race push_lost; do
     uj=$(git --git-dir="$R/forge.git" show main:update.json | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d.get("version"), d.get("versionCode"))')
     subj=$(git --git-dir="$R/forge.git" log --format=%s "$RS_BASE..main" | tr '\n' '|' | sed 's/|$//')
     echo "$mode: build_rc=$brc release_rc=$rrc released=$uj pushes=$(grep -c '^git push ' "$R/fake/auth") main=$subj foreign_kept=$([ -s "$R/fake/foreign.sha" ] && git --git-dir="$R/forge.git" merge-base --is-ancestor "$(cat "$R/fake/foreign.sha")" main && echo yes || echo no) module_prop=$(git --git-dir="$R/forge.git" show main:module.prop | grep -E '^(version|versionCode)=' | tr '\n' ' ' | sed 's/ $//') notes=$([ "$(git --git-dir="$R/forge.git" show main:RELEASE_NOTES.md 2>/dev/null)" = "$(printf '%s\n' '### Fork fixes after 1.0-ci2' '' '* a fix')" ] && echo section || echo no) changelog=$(git --git-dir="$R/forge.git" show main:update.json | python3 -I -c 'import json, sys; print(json.load(sys.stdin).get("changelog"))' | sed "s|^$FORGE/o/r/||") files=$(git --git-dir="$R/forge.git" diff-tree --no-commit-id --name-only -r main | tr '\n' ',' | sed 's/,$//')"
+done
+# push_newer: as push_race, the foreign commit is a newer release's update.json (versionCode 60)
+# up_oddver: main merged an upstream commit whose version= line is no plain version
+# tree_link: a commit of main holds a symlink to a file outside the tree
+for mode in push_newer up_oddver tree_link; do
+    R="$D/$mode"; mkdir -p "$R/fake"; rs_repos "$R"
+    if [ "$mode" = up_oddver ]; then
+        sed -i 's/^version=.*/version=1.2 see example.invalid/' "$R/up/module.prop"; gu "$R/up" commit -q -am 'upstream 1.2'
+    fi
+    rs_merge "$R"
+    if [ "$mode" = tree_link ]; then
+        echo private-example > "$R/outside"; ln -s "$R/outside" "$R/repo/logo"
+        gu "$R/repo" add logo; gu "$R/repo" commit -q -m 'a logo'
+        RS_BASE=$(git -C "$R/repo" rev-parse HEAD); git -C "$R/repo" push -q "$R/forge.git" main
+    fi
+    rs_build "$R"; brc=$?; rrc=-
+    [ "$mode" = tree_link ] || { RS_MODE=$mode rs_release "$R"; rrc=$?; }
+    uj=$(git --git-dir="$R/forge.git" show main:update.json | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d.get("version"), d.get("versionCode"))')
+    echo "$mode: build_rc=$brc release_rc=$rrc builds=$(grep -c '==> building .* as uid' "$R/build.log") posts=$(cat "$R/fake/calls" 2>/dev/null | grep -c '^POST /api/v1/repos/o/r/releases$') update_json=$uj"
 done
 # build_env: the build user's environment holds only the listed variables:
 # a forge token or any other variable of the caller never reaches build()
