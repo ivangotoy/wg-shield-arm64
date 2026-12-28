@@ -1582,7 +1582,7 @@ wgs_tick() {
             capture=1
             [ "$S_KILLSWITCH" = 0 ] && [ "$ST_STATE" != up ] && capture=0
             nets_classify; ST_NETS=$NETS_ST
-            [ "$capture" = 1 ] || EXTRA=""
+            [ "$capture" = 1 ] || { EXTRA=""; [ -n "$DEF" ] || ST_NETS=""; }
             rules_sync "$capture" || return 2
             # Google Pay's lookups (up to GPAY_WAIT s) only after the routing
             # follows the new network: before, the tunnel's endpoint rule

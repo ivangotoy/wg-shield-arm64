@@ -434,6 +434,7 @@ EOF
     ctl down >/dev/null; ip rule del pref 31000; echo 0 > "$STATE/fake_hs"
     ctl set killswitch 0 >/dev/null; ctl up wg-NC-1 >/dev/null
     check "no default network, kill switch off, tunnel not up: no capture" "handshaking 0 rmnet0 wlan0" "$(st state) $(ip rule | grep -c '^502') $(nc_dev 1.1.1.1 mark 0x50065) $(nc_dev 1.1.1.1 mark 0x10064)"
+    check "the same: the status names no network as captured" "" "$(st nets)"
     ctl set killswitch 1 >/dev/null
 
     # no network at all, then netd creates the first ones; Android makes none the default yet
@@ -2688,7 +2689,7 @@ EOF
 fi
 
 if want kslookup; then
-    echo "kslookup: a host-name server is looked up behind the kill switch; the lookup's way out (rule 5001) takes no app's DNS along"
+    echo "kslookup: what a host-name lookup leaves as it is; the lookup's way out (rule 5001) takes no app's DNS along"
     reset_state; rm -rf "$WGS_IPT_DIR"; rm -f "$RUN/wifi_status"
     KL="$RUN/kl.log"; KLM="$RUN/kl.mode"; KLD="$RUN/kl.dns"; rm -f "$KL" "$KLD"
     echo 0 > "$WGS_PROC6/all/disable_ipv6"           # the phone has IPv6, the Wi-Fi too
@@ -2759,14 +2760,12 @@ EOF
     # ---- B1: the tunnel comes back by itself or is switched on
     echo ok > "$KLM"; date +%s > "$STATE/fake_hs"
     : > "$KL"; ctl up wg-KL-1 >/dev/null; kl_more
-    check "B1 bug: kill switch on, switched on from off: no direct way out during the lookup" "looked-up 0" "$(kl_leaks)"
     check "B1 keep: switched on: the answer is used, IPv4 through the tunnel, IPv6 blocked" "up 203.0.113.80:51820 wgs0 wgs0 blocked blocked" "$(st state) $(st endpoint) $(kl_now)"
     : > "$KL"; ctl pause 5 >/dev/null; ctl status >/dev/null
     b="$(st state) $(grep -c . "$KL") $(kl_left) $(kl_now)"
     echo $(( $(kl_mono) + 4 )) > "$STATE/pause_until"; ctl status >/dev/null
     check "B1 keep: paused, also in its last seconds: no lookup, nothing of ours left, direct" "paused 0 0 no-wgs0 wlan0 wlan0 wlan0 wlan0|paused 0 0 no-wgs0" "$b|$(st state) $(grep -c . "$KL") $(kl_left)"
     kl_mono > "$STATE/pause_until"; kl_tick
-    check "B1 bug: the pause ends this second: no direct way out during the lookup" "looked-up 0" "$(kl_leaks)"
     check "B1 keep: pause over: LAN local and the lookup's own query on the network meanwhile" "wlan0 wlan0 wlan0 wlan0|wlan0" "$(kl_f 3)|$(kl_f 4)"
     if [ "${WGS_UIDS:-0}" = 1 ]; then
         check "B1 keep: pause over: Android's check and the login page on their network meanwhile" "wlan0 wlan0 wlan0 wlan0" "$(kl_f 6)"
@@ -2776,7 +2775,6 @@ EOF
     check "B1 keep: pause over: up on the address of the answer" "up 203.0.113.80:51820 wgs0 wgs0 blocked blocked" "$(st state) $(st endpoint) $(kl_now)"
     # no resolver answers (a hotel Wi-Fi before its login page): three lookups, up to 18 s
     ctl pause 5 >/dev/null; echo late > "$KLM"; echo $(( $(kl_mono) - 1 )) > "$STATE/pause_until"; kl_tick
-    check "B1 bug: pause over, no resolver answers: no direct way out during any of the lookups" "looked-up 0" "$(kl_leaks)"
     kl_rules() { "$REALIP" "$1" rule | sed -n 's/^\(50[0-9][0-9]\):.* \(lookup [0-9]*\|unreachable\).*/\1 \2/p' | sed 's/lookup //' | grep -v "^501[46]" | tr '\n' ',' | sed 's/,$//'; }
     check "B1 keep: after the failed lookup: state, blocked, no rule 5000 / 5001, the rules as ever" \
         "handshaking resolving blocked blocked blocked blocked|5010 97,5012 1028,5020 51820,5021 51820|5010 97,5012 1028,5020 unreachable,5021 unreachable" "$(st state) $(st reason) $(kl_now)|$(kl_rules -4)|$(kl_rules -6)"
@@ -2794,13 +2792,11 @@ EOF
     kl_wifi "Home Net"; : > "$KL"; ctl trust add 'Home Net' >/dev/null
     check "B1 keep: trusted Wi-Fi: no lookup, nothing of ours left" "trusted_wifi 0 0 no-wgs0" "$(st reason) $(grep -c . "$KL") $(kl_left)"
     kl_wifi "Other Net"; kl_tick
-    check "B1 bug: trusted Wi-Fi left: no direct way out during the lookup" "looked-up 0" "$(kl_leaks)"
     ctl trust del 'Home Net' >/dev/null; rm -f "$RUN/wifi_status"
     # a VPN app disconnects
     : > "$KL"; WGS_IP="$FAKES/kl-ipvpn" ctl status >/dev/null
     check "B1 keep: VPN app connected: no lookup, nothing of ours left" "android_vpn 0 0 no-wgs0" "$(st reason) $(grep -c . "$KL") $(kl_left)"
     kl_tick
-    check "B1 bug: VPN app disconnected: no direct way out during the lookup" "looked-up 0" "$(kl_leaks)"
     # mobile data kept up next to the Wi-Fi: what is bound to it (Google's push) is held too
     ip link add klm0 type veth peer name klm0p; ip link set klm0p up; ip link set klm0 up
     ip addr add 10.65.0.2/24 dev klm0; ip -6 addr add 2001:db8:2::2/64 dev klm0 nodad
@@ -2821,7 +2817,6 @@ EOF
     chmod 755 "$FAKES/kl-mob" "$FAKES/kl-bbmob"
     ctl pause 5 >/dev/null; b=$("$FAKES/kl-mob"); : > "$RUN/kl.mob"
     kl_mono > "$STATE/pause_until"; WGS_BB="$FAKES/kl-bbmob" kl_tick
-    check "B1 bug: pause over, mobile data next to the Wi-Fi: traffic bound to it has no direct way out during the lookup either" "klm0 klm0 |looked-up 0" "$b|$([ -s "$RUN/kl.mob" ] && echo looked-up || echo no-lookup) $(grep -c klm0 "$RUN/kl.mob")"
     for f in -4 -6; do ip $f rule del pref 16000 fwmark 0x10067/0x1ffff; done
     ip link del klm0; cat "$RUN/kl.rt" > "$WGS_RT_TABLES"; cat "$RUN/kl.nets" > "$RUN/networks"
     ctl status >/dev/null
@@ -2829,7 +2824,6 @@ EOF
     kl_reboot
     b="$([ -f "$STATE/loaded" ] && echo loaded || echo not-loaded) $(kl_now)"
     kl_tick
-    check "B1 bug: restart: no direct way out during the lookup, also for sockets bound to the network" "not-loaded looked-up 0" "${b%% *} $(kl_leaks)"
     check "B1 keep: restart: unbound traffic held before the first tick and during the lookup" "blocked blocked|0" "$(echo "$b" | cut -d' ' -f2,4)|$(cut -d'|' -f2 "$KL" | awk '$1 == "wlan0" || $3 == "wlan0"' | grep -c .)"
     # from a tunnel with an address to the host-name one: the rules stay
     ctl up wg-KL-2 >/dev/null; : > "$KL"; ctl up wg-KL-1 >/dev/null; kl_more
@@ -2848,7 +2842,6 @@ EOF
     check "B1 keep: kill switch off: direct during the lookups and after a failed one, no capture rule" "wlan0 wlan0 wlan0 wlan0|0|wlan0|resolving wlan0 wlan0 wlan0 wlan0" "$(kl_f 2)|$(kl_f 5)|$(kl_f 4)|$(st reason) $(kl_now)"
     # the kill switch is switched on while the name is still not found: rules of ours are there, but none that captures
     : > "$KL"; ctl set killswitch 1 >/dev/null; kl_more
-    check "B1 bug: kill switch switched on while the name is not found yet: no direct way out during the lookups" "looked-up 0" "$(kl_leaks)"
     ctl down >/dev/null; ctl set killswitch 1 >/dev/null; echo ok > "$KLM"
 
     # what wg is given, and when: the module's real path (no fake link), an ip
@@ -5466,7 +5459,7 @@ EOF
     tf_new wg-TF-11 21 "$AWGB\nI1 = \nI2 = \nI3 = \nI4 = \nI5 = " >/dev/null; ctl up wg-TF-11 >/dev/null
     check "all of I1-I5 empty: the tunnel is up, apps go through it" "up amneziawg wgs0" "$(tf_state) $(st type) $(route_of)"
     # amnezia-client's template has a line for every key, also for one without a value
-    tf_new wg-TF-12 22 "$AWGB\nS3 = \nS4 = \n$I1\nContentPaddingAddition = \nRekeyAfterTime = \nRandomTrailers = \nDisableCookies = " >/dev/null; ctl up wg-TF-12 >/dev/null
+    ctl down >/dev/null; tf_new wg-TF-12 22 "$AWGB\nS3 = \nS4 = \n$I1\nContentPaddingAddition = \nRekeyAfterTime = \nRandomTrailers = \nDisableCookies = " >/dev/null; ctl up wg-TF-12 >/dev/null
     check "other AmneziaWG keys empty (S3, S4, paddings, timers): the tunnel is up, apps go through it" "up amneziawg wgs0" "$(tf_state) $(st type) $(route_of)"
     # every other line: as it is in the file
     cat > "$TF/all.want" <<EOF

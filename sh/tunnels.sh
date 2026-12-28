@@ -10,7 +10,8 @@
 # RekeyAfterTime RekeyTimeout ([Interface]) and AdvancedSecurity ([Peer]).
 # Their values go to `awg setconf` unchanged - it checks them (formats differ
 # between AWG versions); only HeaderProtectionKey is checked here, as a key.
-# One with nothing behind the "=" (amnezia-client writes those) is left out.
+# One with nothing behind the "=" (amnezia-client writes those) is left out,
+# but not HeaderProtectionKey: refused, as the versions before do.
 
 # tun_parse FILE -> T_* variables, T_ERR empty when usable, T_WARN notes
 tun_parse() {

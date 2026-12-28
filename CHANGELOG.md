@@ -75,12 +75,11 @@ Fixes after 2.10 - by [ivangotoy](https://github.com/ivangotoy) (PR #6).
 
 ### Fork fixes after 2.10.1-ci34
 
-* **Kill switch: nothing goes out while a server's host name is looked up** - after a pause, a trusted Wi-Fi, another VPN or a switch-on, the lookup (up to 18 s) ran before the first rule was set
 * **Kill switch: app lookups stay in the tunnel while the module looks a server up** - with 1.1.1.1, 1.0.0.1 or 8.8.8.8 as the tunnel's DNS they could take rule 5001 out through your network; the rule now takes only queries without a network's mark
 * **Kill switch: a network that comes while there is no default network yet stays in the tunnel** - the next check removed its rules again
 * **A network change during a WebUI check is followed within a second or so**, not at the next check 10 s later
 * **Restart WG Shield keeps working after the manager app is closed** - the new watchdog belonged to the app's process group and could be stopped with it
-* **Tunnel files with the WireGuard app's app list, or with AmneziaWG settings left empty, can be switched on** - the app list is ignored (the import says so), an empty setting is left out
+* **Tunnel files with the WireGuard app's app list, or with AmneziaWG settings left empty, can be switched on** - the app list is ignored (the Log says so), an empty setting is left out (an empty `HeaderProtectionKey` is still refused at the import)
 * **`PersistentKeepalive = 0` or `off` counts as not set (25 s is used)** - an idle tunnel was taken for dead, and with the kill switch off it never came up
 * **A switch takes the new tunnel's `MTU`** - it kept the one of the tunnel before
 
