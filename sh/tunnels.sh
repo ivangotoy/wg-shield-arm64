@@ -10,6 +10,7 @@
 # RekeyAfterTime RekeyTimeout ([Interface]) and AdvancedSecurity ([Peer]).
 # Their values go to `awg setconf` unchanged - it checks them (formats differ
 # between AWG versions); only HeaderProtectionKey is checked here, as a key.
+# One with nothing behind the "=" (amnezia-client writes those) is left out.
 
 # tun_parse FILE -> T_* variables, T_ERR empty when usable, T_WARN notes
 tun_parse() {
@@ -33,13 +34,13 @@ tun_parse() {
             else if (k == "address") addr = (addr == "" ? v : addr "," v)
             else if (k == "mtu") mtu = v
             else if (k == "dns") dns = (dns == "" ? v : dns "," v)
-            else if (k == "table" || k == "preup" || k == "postup" || k == "predown" || k == "postdown" || k == "saveconfig") ign = ign " " k
+            else if (k == "table" || k == "preup" || k == "postup" || k == "predown" || k == "postdown" || k == "saveconfig" || k == "excludedapplications" || k == "includedapplications") ign = ign " " k
             else if (k == "headerprotectionkey") { awg = 1; hpk = (length(v) == 44 && v ~ /^[A-Za-z0-9+\/]+=$/) ? 1 : 2 }
             else if (k ~ /^(jc|jmin|jmax|s[1-4]|h[1-4]|i[1-5]|contentpaddingaddition|randomtrailers|disablecookies|keepalivetimeout|maxhandshakeattempts|rejectaftertime|rekeyaftertime|rekeytimeout)$/) awg = 1
         } else if (sec == "p") {
             if (k == "endpoint") ep = v
             else if (k == "allowedips") aips = (aips == "" ? v : aips "," v)
-            else if (k == "persistentkeepalive") ka = v
+            else if (k == "persistentkeepalive") ka = (tolower(v) ~ /^(0+|off)$/ ? "" : v)   # off = none
             else if (k == "publickey") pub = (length(v) == 44 && v ~ /^[A-Za-z0-9+\/]+=$/) ? 1 : (v == "" ? 0 : 2)
             else if (k == "presharedkey") psk = (length(v) == 44 && v ~ /^[A-Za-z0-9+\/]+=$/) ? 1 : 2
             else if (k == "advancedsecurity") awg = 1
@@ -170,7 +171,8 @@ tun_parse() {
 }
 
 # tun_setconf SRC DST [ENDPOINT] - keep only WireGuard / AmneziaWG keys (like
-# wg-quick strip); add PersistentKeepalive = 25 when the peer has none (health
+# wg-quick strip), without the AmneziaWG ones that are empty (awg refuses
+# them); PersistentKeepalive = 25 when the peer has none or it is off (health
 # needs regular handshakes); ENDPOINT replaces a host-name endpoint with the
 # resolved address. Lines start at column 0: awg keeps the spaces inside
 # I1-I5 only when the line begins with the key.
@@ -179,14 +181,17 @@ tun_setconf() {
     ( umask 077
     tr -d '\r' 2>/dev/null < "$1" | awk -v addka="$( [ -z "$T_KA" ] && echo 1 || echo 0 )" -v ep="$3" '
         {
-            line = $0; sub(/^[ \t]+/, "", line); k = line
+            line = $0; sub(/^[ \t]+/, "", line); k = line; v = line
             if (line ~ /^;/) next
             if (index(k, "=") > 0) { k = substr(k, 1, index(k, "=") - 1); gsub(/[ \t]/, "", k); k = tolower(k) }
+            sub(/^[^=]*=/, "", v); sub(/#.*/, "", v); gsub(/[ \t]/, "", v)
             if (k == "endpoint" && ep != "") { print "Endpoint = " ep; next }
-            if (k == "address" || k == "dns" || k == "mtu" || k == "table" || k == "preup" || k == "postup" || k == "predown" || k == "postdown" || k == "saveconfig") next
+            if (k == "address" || k == "dns" || k == "mtu" || k == "table" || k == "preup" || k == "postup" || k == "predown" || k == "postdown" || k == "saveconfig" || k == "excludedapplications" || k == "includedapplications") next
+            if (v == "" && k ~ /^(jc|jmin|jmax|s[1-4]|h[1-4]|i[1-5]|contentpaddingaddition|randomtrailers|disablecookies|keepalivetimeout|maxhandshakeattempts|rejectaftertime|rekeyaftertime|rekeytimeout|advancedsecurity)$/) next
+            if (k == "persistentkeepalive" && added) next
             print line
             h = line; sub(/#.*/, "", h); gsub(/[ \t]/, "", h)
-            if (tolower(h) == "[peer]" && addka == "1") print "PersistentKeepalive = 25"
+            if (tolower(h) == "[peer]" && addka == "1") { print "PersistentKeepalive = 25"; added = 1 }
         }' > "$2" )
 }
 
