@@ -1,6 +1,6 @@
 {
-  "version": "2.10.1-ci34",
-  "versionCode": 50,
-  "zipUrl": "https://git.digtvbg.com/ivangotoy/wg-shield-arm64/releases/download/v2.10.1-ci34/wg-shield-arm64-v2.10.1-ci34.zip",
+  "version": "2.12-ci35",
+  "versionCode": 51,
+  "zipUrl": "https://git.digtvbg.com/ivangotoy/wg-shield-arm64/releases/download/v2.12-ci35/wg-shield-arm64-v2.12-ci35.zip",
   "changelog": "https://git.digtvbg.com/ivangotoy/wg-shield-arm64/raw/branch/main/RELEASE_NOTES.md"
 }
