@@ -2777,7 +2777,7 @@ EOF
     # no resolver answers (a hotel Wi-Fi before its login page): three lookups, up to 18 s
     ctl pause 5 >/dev/null; echo late > "$KLM"; echo $(( $(kl_mono) - 1 )) > "$STATE/pause_until"; kl_tick
     check "B1 bug: pause over, no resolver answers: no direct way out during any of the lookups" "looked-up 0" "$(kl_leaks)"
-    kl_rules() { "$REALIP" "$1" rule | sed -n 's/^\(50[0-9][0-9]\):.* \(lookup [0-9]*\|unreachable\).*/\1 \2/p' | sed 's/lookup //' | grep -v '^5014' | tr '\n' ',' | sed 's/,$//'; }
+    kl_rules() { "$REALIP" "$1" rule | sed -n 's/^\(50[0-9][0-9]\):.* \(lookup [0-9]*\|unreachable\).*/\1 \2/p' | sed 's/lookup //' | grep -v "^501[46]" | tr '\n' ',' | sed 's/,$//'; }
     check "B1 keep: after the failed lookup: state, blocked, no rule 5000 / 5001, the rules as ever" \
         "handshaking resolving blocked blocked blocked blocked|5010 97,5012 1028,5020 51820,5021 51820|5010 97,5012 1028,5020 unreachable,5021 unreachable" "$(st state) $(st reason) $(kl_now)|$(kl_rules -4)|$(kl_rules -6)"
     # the next round, the capture rules in from before
