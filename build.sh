@@ -4,7 +4,8 @@
 #   awg = amneziawg-tools (AmneziaWG tunnels), pinned to one commit
 # Needs: curl or git, tar, make, zig. Run in WSL:  bash build.sh
 # Result: ./out/wg and ./out/awg -> copy to <module>/system/bin/
-# zig 0.16.0 gives the same files as the release (SHA-256 printed at the end):
+# zig 0.16.0 gives the same files as the release (SHA-256 printed at the end;
+# .forgejo/module-ci.sh reads the two lines below and releases no other wg / awg):
 #   wg  92efd615c43f6668826ee84338a05587b24e5ad5dc3a5586f9312ca825b827da
 #   awg db3c9a3e384e8bf779fd72408db59b7e061ce214f570438f0e6a87f9fa559a04
 set -euo pipefail

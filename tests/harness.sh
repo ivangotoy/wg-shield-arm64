@@ -4181,6 +4181,15 @@ if want ci_release; then
     check "release body: a section over Linux's 128 KiB for one argument once JSON-escaped: published, cut at 60000 escaped characters" "notes_big: rc=0 section=yes cut=yes" "$(echo "$out" | grep '^notes_big: ')"
     check "release body with this repo's CHANGELOG.md: its newest fork section, nothing else" "notes_real: rc=0 header_vc=6 section=yes first=yes older=no other=no" "$(echo "$out" | grep '^notes_real: ' | sed 's/ chars=[0-9]*$//')"
     check "build step: the zip holds the module's files and THIRD_PARTY_NOTICES.md" "build: rc=0 top=LICENSE META-INF THIRD_PARTY_NOTICES.md action.sh ctl.sh customize.sh module.prop post-fs-data.sh service.sh sh system uninstall.sh webroot wg-shield.png" "$(echo "$out" | grep '^build: ')"
+    rr() { echo "$out" | grep -E "^($1): " | tr '\n' '|' | sed 's/|$//'; }
+    check "release: a failed run started again after a later commit was released (its tag there, its tag deleted, its update.json commit refused): stopped before any release is made" "rerun_old: first_rc=1 rc=1 posts=0 update_json=1.1-ci4 6|rerun_untagged: first_rc=1 rc=1 posts=0 update_json=1.1-ci4 6|rerun_nofeed: first_rc=1 rc=1 posts=0 update_json=1.0-ci2 5" "$(rr 'rerun_old|rerun_untagged|rerun_nofeed')"
+    check "release: a failed run started again on the same commit, also with an unreleased commit after it: released" "rerun_same: first_rc=1 rc=0 posts=1 update_json=1.1-ci3 6|rerun_landed: first_rc=1 rc=0 posts=1 update_json=1.1-ci3 6" "$(rr 'rerun_same|rerun_landed')"
+    check "release: a new commit that puts older file contents back: released" "rerun_restored: first_rc=1 rc=0 posts=1 update_json=1.1-ci5 7" "$(rr rerun_restored)"
+    check "release: a run that waited while an older commit was released and another commit landed: released" "rerun_waiting: first_rc=0 rc=0 posts=1 update_json=1.1-ci4 7" "$(rr rerun_waiting)"
+    check "release: wg and awg in the zip are the ones build.sh pins: released" "pin_ok: rc=0 posts=1 named=0" "$(rr pin_ok)"
+    check "release: another wg or awg in the zip, also when the tree holds the same, or none: stopped before any release is made" "pin_wg: rc=1 posts=0 named=1|pin_awg: rc=1 posts=0 named=1|pin_tree: rc=1 posts=0 named=1|pin_absent: rc=1 posts=0 named=1" "$(rr 'pin_wg|pin_awg|pin_tree|pin_absent')"
+    check "release: no build.sh, or not exactly one pin for awg in it: stopped, the check not skipped" "pin_unread: rc=1 posts=0 named=1|pin_two: rc=1 posts=0 named=1|pin_nobuild: rc=1 posts=0 named=1" "$(rr 'pin_unread|pin_two|pin_nobuild')"
+    check "release: this repo's zip against this repo's build.sh: released, with one byte more in wg stopped" "pin_real: rc=0 posts=1 named=0|pin_real_bad: rc=1 posts=0 named=1" "$(rr 'pin_real|pin_real_bad')"
     # module-ci.sh prop_get under pipefail, cut from the script and run as it runs it: the first value of
     # a key with many lines (module.prop in the zip is build-user data), not a SIGPIPE exit (status 141,
     # no error line) from a reader that quits after line 1

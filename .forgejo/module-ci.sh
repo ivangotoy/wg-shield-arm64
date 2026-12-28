@@ -265,6 +265,35 @@ if out:
         if n>60000: s=s[:i]; break
     print(s)' "$prev"
 }
+# later_release - a release made from a commit of main that SRC_SHA does not hold (nothing when there
+# is none). A run started again keeps its commit: after such a release it would publish older code
+# under a higher versionCode. Only releases count, not commits that landed since (no phone has those).
+# The forge tags the released commit; for a release whose tag was deleted, main's commit of
+# UPDATE_JSON_PATH (made on top of the released commit) tells. Runs in the release clone.
+later_release() {
+    local t u z
+    t="$(git for-each-ref --merged HEAD --no-merged "$SRC_SHA" --format='%(refname:short)' 'refs/tags/v*-ci*')" || return 1
+    if [ -n "$t" ]; then printf '%s\n' "${t%%$'\n'*}"; return 0; fi
+    u="$(git rev-list "$SRC_SHA..HEAD" -- "$UPDATE_JSON_PATH")" || return 1
+    for u in $u; do
+        z="$(git show "$u:$UPDATE_JSON_PATH" 2>/dev/null | jget zipUrl 2>/dev/null)" || z=""
+        z="${z%/*}"; z="${z##*/}"
+        # a tag that is there was judged above
+        if [ -n "$z" ] && git rev-parse -q --verify "refs/tags/$z" >/dev/null; then continue; fi
+        git merge-base --is-ancestor "$u^" "$SRC_SHA" || { printf '%s\n' "${z:-of ${u:0:12}}"; return 0; }
+    done
+}
+# check_pins ZIP - system/bin/wg and awg in ZIP are the ones build.sh of the released commit pins (its
+# lines "#   wg  <sha256>" and "#   awg <sha256>"). Only a tree and zip that both hold no such file pass without
+check_pins() {
+    local f want
+    for f in wg awg; do
+        git cat-file -e "$SRC_SHA:system/bin/$f" 2>/dev/null || unzip -Z1 "$1" "system/bin/$f" >/dev/null 2>&1 || continue
+        want="$(git show "$SRC_SHA:build.sh" | sed -n "s/^#   $f  *\([0-9a-f]*\)\$/\1/p")" || want=""
+        [[ "$want" =~ ^[0-9a-f]{64}$ ]] || die "build.sh names no single sha256 for system/bin/$f: nothing published"
+        [ "$(unzip -p "$1" "system/bin/$f" | sha256sum | cut -d' ' -f1)" = "$want" ] || die "system/bin/$f in the zip is not the one build.sh pins ($want): nothing published"
+    done
+}
 
 REL="$(pwd)/rel"
 rm -rf "$REL"; mkdir -p "$REL"
@@ -283,6 +312,8 @@ DESC="$(head -c 200 "$OUT/desc" | sed -n 1p | tr -cd '[:print:]')"
 # the build made the dispatched commit itself (no merge): nothing the build user wrote
 # names what is released
 SRC_SHA="$BASE_SHA"
+LATER="$(later_release)" || die "the releases on main cannot be read: nothing published"
+[ -z "$LATER" ] || die "release $LATER was made from a later commit than ${SRC_SHA:0:12}: dispatch a new run on main instead of starting this one again"
 UPS=0 UP_TIP=""; ! declare -F prebuilt >/dev/null && [ -n "$UPSTREAM_URL" ] && UPS=1
 if [ "$UPS" = 1 ]; then git fetch -q "$UPSTREAM_URL" "$UPSTREAM_BRANCH"; UP_TIP="$(git rev-parse FETCH_HEAD)"; fi
 # the code's version: main's SYNC_ROOT_PROP names the last release (the release commit
@@ -376,6 +407,7 @@ for n in names:
 PY
 ZIP="$REL/$ZIP_NAME"
 unzip -tq "$ZIP" >/dev/null || die "zip test failed"
+check_pins "$ZIP"
 [ "$(unzip -p "$ZIP" module.prop | prop_get updateJson /dev/stdin)" = "$UPDATE_URL" ] || die "updateJson not set"
 ZIP_SHA="$(sha "$ZIP")"
 log "zip $ZIP_NAME sha256 $ZIP_SHA"

@@ -70,6 +70,8 @@
 #                 release stops before any forge call
 #   vc_*          the versionCode against the last released one (see there)
 #   notes_*       the release body's changelog section (see there)
+#   rerun_*       a run started again after another release (see there)
+#   pin_*         the wg and awg in the zip against build.sh's pins (see there)
 #   build         (with TREE, a module source tree) the build step's own
 #                 part (build-user) with TREE's module-ci.conf: what the
 #                 module zip holds at its top level
@@ -228,6 +230,8 @@ case "$m $p" in
         if [ "$CI_FAKE_MODE" != after_publish ]; then
             v=$(jf target_commitish); [ -z "$v" ] || echo "$v" > "$F/target"
             v=$(jf draft); [ -z "$v" ] || echo "$v" > "$F/draft"
+            # a published release has its git tag, at the target commit
+            [ "$v" != False ] || git --git-dir="$CI_FAKE_BARE" tag -f "$(cat "$F/tag")" "$(cat "$F/target")" > /dev/null
         fi
         [ "$CI_FAKE_MODE" = patch_lost ] && exit 52
         echo '{}' ;;
@@ -438,7 +442,7 @@ rs_build() {  # rs_build DIR - the build step, as root (stubs as above)
 rs_release() {  # rs_release DIR - the release step on the build's results
     ( cd "$1" && env PATH="$D/bin:$PATH" HOME="$D/home" TMPDIR="$D/tmp" GIT_CONFIG_GLOBAL="$1/gitconfig" GIT_CONFIG_NOSYSTEM=1 \
         CI_FAKE="$1/fake" CI_FAKE_MODE="${RS_MODE:-ok}" CI_FAKE_BARE="$1/forge.git" \
-        RELEASE_TOKEN="$(printf 'tok-%s' example)" SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$RS_BASE" RUN_NUMBER=3 \
+        RELEASE_TOKEN="$(printf 'tok-%s' example)" SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$RS_BASE" RUN_NUMBER="${RS_RUN:-3}" \
         bash "$S" release "$1/repo" > "$1/release.log" 2>&1 )
 }
 rs_merge() {  # rs_merge DIR - main merges upstream by hand (main's version lines kept) and pushes
@@ -657,6 +661,94 @@ print("changelog=%s file=%s commits=%s files=%s" % (kind, f, n, ",".join(sorted(
     esac
 done
 
+# rerun_*: a run started again keeps its commit and its run number; main has moved on. In each, run 3
+# is for commit A of main and fails at the upload (nothing published); prints the last run's exit
+# code, its release POSTs, and what main's update.json names afterwards.
+#   rerun_old       commit B lands and run 4 releases it, then run 3 again: refused, or a phone with
+#                   B takes A as an update
+#   rerun_untagged  the same, the release of B and its tag deleted by hand since: update.json's
+#                   commit still tells
+#   rerun_nofeed    the same, the forge refused run 4's update.json commit: the tag still tells
+#   rerun_same      nothing landed since: run 3 again releases A
+#   rerun_landed    commit B landed since, not released: no phone has it, run 3 again releases A
+#   rerun_restored  after the release of B a new commit C puts A's files back: run 5 releases it
+#   rerun_waiting   run 4 (commit B) waits while run 3 releases A; C lands before run 3's update.json
+#                   commit: run 4 still releases B
+rs_commit() {  # rs_commit DIR TEXT - a new commit on the forge's main whose file a holds TEXT
+    gu "$1/repo" fetch -q "$1/forge.git" main; gu "$1/repo" checkout -q -B main FETCH_HEAD
+    printf '%s\n' "$2" > "$1/repo/a"; gu "$1/repo" commit -q -am "a: $2"
+    git -C "$1/repo" push -q "$1/forge.git" main; RS_BASE=$(git -C "$1/repo" rev-parse HEAD)
+}
+rs_run() {  # rs_run DIR RUN COMMIT [MODE] - a whole run (build and release step), its fake forge state new
+    rm -rf "$1/fake"; mkdir -p "$1/fake"; RS_BASE=$3
+    rs_build "$1" && RS_RUN=$2 RS_MODE=${4:-ok} rs_release "$1"
+}
+for mode in rerun_old rerun_untagged rerun_nofeed rerun_same rerun_landed rerun_restored rerun_waiting; do
+    R="$D/$mode"; mkdir -p "$R"; rs_repos "$R"; rs_merge "$R"; A=$RS_BASE; first=-
+    [ "$mode" = rerun_waiting ] || { rs_run "$R" 3 "$A" upload_fail; first=$?; }
+    [ "$mode" = rerun_same ] || { rs_commit "$R" fixed; B=$RS_BASE; }
+    case "$mode" in
+        rerun_nofeed)
+            printf '#!/bin/sh\nexit 1\n' > "$R/forge.git/hooks/pre-receive"; chmod 755 "$R/forge.git/hooks/pre-receive"
+            rs_run "$R" 4 "$B"; rm -f "$R/forge.git/hooks/pre-receive" ;;
+        rerun_old|rerun_untagged|rerun_restored) rs_run "$R" 4 "$B" ;;
+        rerun_waiting) rs_commit "$R" later; rs_run "$R" 3 "$A"; first=$? ;;
+    esac
+    case "$mode" in
+        rerun_untagged) git --git-dir="$R/forge.git" tag -d v1.1-ci4 > /dev/null; rs_run "$R" 3 "$A" ;;
+        rerun_restored) rs_commit "$R" a; rs_run "$R" 5 "$RS_BASE" ;;
+        rerun_waiting) rs_run "$R" 4 "$B" ;;
+        *) rs_run "$R" 3 "$A" ;;
+    esac
+    rc=$?
+    echo "$mode: first_rc=$first rc=$rc posts=$(cat "$R/fake/calls" 2>/dev/null | grep -c '^POST /api/v1/repos/o/r/releases$') update_json=$(git --git-dir="$R/forge.git" show main:update.json | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d["version"], d["versionCode"])')"
+done
+
+# pin_*: main holds made-up system/bin/wg and awg and a build.sh with their sha256 as this repo's
+# build.sh writes them; the zip as each scenario says. Prints the exit code and the release POSTs.
+#   pin_ok       the pinned files: released
+#   pin_wg, pin_awg  the zip holds another wg / awg, the tree the pinned ones: refused
+#   pin_tree     tree and zip hold the same wg, not the pinned one: refused
+#   pin_absent   the zip holds no awg, the tree does: refused
+#   pin_unread   build.sh has no line for awg: refused
+#   pin_two      build.sh has two lines for awg: refused
+#   pin_nobuild  no build.sh: refused
+#   pin_real, pin_real_bad  (with TREE) TREE's build.sh and the zip its build() makes: released; the
+#                same with one byte more in wg: refused (after the build scenario)
+pin_run() {  # pin_run DIR - commits DIR/seed as main and releases DIR/work/.ci-out/module.zip
+    git -C "$1/seed" init -q -b main; git -C "$1/seed" add -A; gu "$1/seed" commit -q -m seed
+    git init -q --bare -b main "$1/forge.git"; git -C "$1/seed" push -q "$1/forge.git" main
+    printf '[url "%s"]\n\tinsteadOf = %s/o/r.git\n' "$1/forge.git" "$FORGE" > "$1/gitconfig"
+    : > "$1/work/.ci-out/desc"
+    ( cd "$1" && env PATH="$D/bin:$PATH" HOME="$D/home" TMPDIR="$D/tmp" GIT_CONFIG_GLOBAL="$1/gitconfig" GIT_CONFIG_NOSYSTEM=1 \
+        CI_FAKE="$1/fake" CI_FAKE_MODE=ok CI_FAKE_BARE="$1/forge.git" \
+        RELEASE_TOKEN="$(printf 'tok-%s' example)" SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$(git -C "$1/seed" rev-parse HEAD)" RUN_NUMBER=3 \
+        bash "$S" release "$1/work" > "$1/log" 2>&1 )
+    echo "${1##*/}: rc=$? posts=$(cat "$1/fake/calls" 2>/dev/null | grep -c '^POST /api/v1/repos/o/r/releases$') named=$(grep -c '^ERROR: .*system/bin/' "$1/log")"
+}
+pin_seed() {  # pin_seed DIR - the folders and the CI settings
+    mkdir -p "$1/seed/.forgejo" "$1/work/.ci-out" "$1/fake"
+    cp "$D/seed/.forgejo/module-ci.conf" "$1/seed/.forgejo/"; cp "$D/seed/module.prop" "$D/seed/update.json" "$1/seed/"
+}
+for mode in pin_ok pin_wg pin_awg pin_tree pin_absent pin_unread pin_two pin_nobuild; do
+    R="$D/$mode"; pin_seed "$R"; b="$R/seed/system/bin"; mkdir -p "$b"
+    printf 'wg example\n' > "$b/wg"; printf 'awg example\n' > "$b/awg"
+    pw=$(sha256sum "$b/wg" | cut -d' ' -f1); pa=$(sha256sum "$b/awg" | cut -d' ' -f1)
+    [ "$mode" = pin_nobuild ] || printf '%s\n' '#!/bin/sh' '# SHA-256 of the release files:' "#   wg  $pw" "#   awg $pa" 'exit 0' > "$R/seed/build.sh"
+    case "$mode" in
+        pin_unread) sed -i '/^#   awg /d' "$R/seed/build.sh" ;;
+        pin_two) printf '#   awg %064d\n' 0 >> "$R/seed/build.sh" ;;
+        pin_tree) printf 'other\n' >> "$b/wg" ;;
+    esac
+    cp -R "$R/seed" "$R/zip"
+    case "$mode" in
+        pin_wg|pin_awg) printf 'other\n' >> "$R/zip/system/bin/${mode#pin_}" ;;
+        pin_absent) rm -f "$R/zip/system/bin/awg" ;;
+    esac
+    ( cd "$R/zip" && zip -qr9 -X "$R/work/.ci-out/module.zip" module.prop system )
+    pin_run "$R"
+done
+
 # xenv: release mode drops environment entries whose names are no shell identifier (X-TOKEN=...);
 # the start block cut from SCRIPT, then a child (env) that records its environment
 XW="$D/release-xenv"; rm -rf "$XW"; mkdir -p "$XW"
@@ -673,4 +765,13 @@ if [ -n "$TREE" ]; then
         bash "$S" build-user "$W" > "$D/build.log" 2>&1 )
     rc=$?
     echo "build: rc=$rc top=$(unzip -Z1 "$W/.ci-out/module.zip" 2>/dev/null | cut -d/ -f1 | LC_ALL=C sort -u | tr '\n' ' ' | sed 's/ $//')"
+    for mode in pin_real pin_real_bad; do
+        R="$D/$mode"; pin_seed "$R"; cp "$TREE/build.sh" "$R/seed/"
+        cp "$W/.ci-out/module.zip" "$R/work/.ci-out/module.zip"
+        if [ "$mode" = pin_real_bad ]; then
+            mkdir -p "$R/zip/system/bin"; { cat "$TREE/system/bin/wg"; printf x; } > "$R/zip/system/bin/wg"
+            ( cd "$R/zip" && zip -q9 -X "$R/work/.ci-out/module.zip" system/bin/wg )
+        fi
+        pin_run "$R"
+    done
 fi
