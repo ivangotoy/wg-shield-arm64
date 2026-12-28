@@ -532,7 +532,17 @@ case "$cmd" in
         # 3. a new watchdog, in its own session: it keeps running after the
         #    WebUI / terminal that started it is gone
         if command -v setsid >/dev/null 2>&1; then SS=setsid; elif [ -x "$BB" ]; then SS="$BB setsid"; else SS=""; fi
-        $SS ${WGS_SH:-/system/bin/sh} "$MODDIR/service.sh" </dev/null >/dev/null 2>&1 &
+        #    and out of the manager app's cgroup (setsid does not leave it):
+        #    Android kills all of it when the app is closed. As ksud does it;
+        #    0 = the process that writes, here the subshell, not the page
+        (
+            for _cg in /acct /dev/cg2_bpf /sys/fs/cgroup /dev/memcg/apps; do
+                [ "$_cg" = /dev/memcg/apps ] && [ "$("$GETPROP" ro.config.per_app_memcg)" = false ] && continue
+                [ -f "$_cg/cgroup.procs" ] && echo 0 >> "$_cg/cgroup.procs"
+            done
+            unset _cg
+            exec $SS ${WGS_SH:-/system/bin/sh} "$MODDIR/service.sh"
+        ) </dev/null >/dev/null 2>&1 &
         n=0; while ! watchdog_alive && [ "$n" -lt 30 ]; do sleep 0.1 2>/dev/null || sleep 1; n=$((n + 1)); done
         watchdog_alive || fail "the watchdog did not start - reboot the phone"
         [ "$rs_busy" = 0 ] || fail "busy - the watchdog runs again, the tunnel was not rebuilt - try again"
