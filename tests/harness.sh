@@ -452,6 +452,159 @@ EOF
     set --
 fi
 
+if want restartcg; then
+    echo "restartcg: the watchdog a restart starts leaves the caller's cgroup (closing the manager app kills all of it)"
+    reset_state
+    CG="$RUN/cg"; mkdir -p "$CG/bin" "$CG/rec" "$CG/root"
+    # every shell the restart starts notes its pid in CGT, which its children
+    # inherit: the watchdog's environment names the shells it descends from.
+    # What the cgroup.procs files hold is kept as service.sh starts (*.start)
+    # and as its ip monitor starts (*.mon)
+    cat > "$CG/bin/snap" <<EOF
+#!/bin/sh
+for f in acct/cgroup.procs sys/fs/cgroup/cgroup.procs dev/memcg/apps/cgroup.procs; do
+    d=\${f%/cgroup.procs}; [ -f "/\$f" ] && [ ! -L "/\$f" ] && cat "/\$f" > "$CG/rec/\${d##*/}.\$1"
+done 2>/dev/null
+EOF
+    cat > "$CG/bin/tsh" <<EOF
+#!/bin/sh
+export CGT="\${CGT:-} \$\$"
+case "\$*" in *"/service.sh") "$CG/bin/snap" start ;; esac
+exec $TSH "\$@"
+EOF
+    printf '#!/bin/sh\nexport CGT="${CGT:-} $$"\nexec /bin/sh "$@"\n' > "$CG/bin/sh"
+    printf '#!/bin/sh\n[ "$1" = monitor ] && "%s" mon\nexec "%s" "$@"\n' "$CG/bin/snap" "$WGS_IP" > "$CG/bin/ip"
+    cp "$FAKES/getprop" "$CG/bin/getprop"
+    # cg-box: a root folder of its own (mount namespace) with stand-ins for the
+    # phone's cgroup folders. It is the page: it calls ctl.sh, and prints key=value
+    cat > "$FAKES/cg-box" <<'EOF'
+#!/usr/bin/env bash
+S="$WGS_DATA/state"; N="$CG/root"
+if [ "$1" = root ]; then
+    mount -t tmpfs cg "$N" || exit 3
+    for e in /*; do
+        if [ -L "$e" ]; then cp -P "$e" "$N$e"
+        elif [ "$e" = /dev ] || [ "$e" = /acct ]; then mkdir "$N$e"
+        elif [ -d "$e" ]; then mkdir "$N$e"; mount --rbind "$e" "$N$e"; fi
+    done
+    for e in null zero full random urandom tty; do : > "$N/dev/$e"; mount --bind "/dev/$e" "$N/dev/$e"; done
+    ln -s /proc/self/fd "$N/dev/fd"
+    mkdir -p "$N/acct" "$N/dev/memcg/apps" "$N/dev/cg2_bpf"
+    for e in acct sys/fs/cgroup dev/memcg/apps dev/cg2_bpf; do mount -t tmpfs -o size=4k cg "$N/$e" || exit 3; done
+    exec chroot "$N" "$0" page
+fi
+DIRS="/acct /sys/fs/cgroup /dev/memcg/apps /dev/cg2_bpf"
+export PATH="$CG/bin:$PATH" WGS_SH="$CG/bin/tsh" WGS_IP="$CG/bin/ip"
+page_sid=$(sed 's/.*) //' /proc/$$/stat | cut -d' ' -f4)
+ppid() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f2; }
+sid() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f4; }
+# the processes that run service.sh, without the subshells of one
+wds() {
+    a=" "
+    for p in $(grep -la "$WGS_MODDIR/[s]ervice.sh" /proc/[0-9]*/cmdline 2>/dev/null); do
+        p=${p#/proc/}; p=${p%/cmdline}
+        case " $(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null)" in "  "|" "|*" -c "*) ;; *) a="$a$p " ;; esac
+    done
+    for p in $a; do case "$a" in *" $(ppid "$p") "*) ;; *) echo "$p" ;; esac; done
+}
+# watchdogs, watchdog.pid names it, service.sh in its cmdline, its session, its ip monitor is under it
+wd_facts() {
+    i=0; while [ ! -s "$S/monitor.pid" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    w=$(cat "$S/watchdog.pid" 2>/dev/null); m=$(cat "$S/monitor.pid" 2>/dev/null); a=$(wds)
+    p=$m; while [ -n "$p" ] && [ "$p" -gt 1 ] && [ "$p" != "$w" ]; do p=$(ppid "$p"); done
+    echo "$1.wd=$(echo "$a" | grep -c .) $([ "$a" = "$w" ] && echo named || echo "not named") $(tr '\0' ' ' < "/proc/${w:-0}/cmdline" 2>/dev/null | grep -c 'service\.sh') $([ -n "$(sid "${w:-0}")" ] && [ "$(sid "$w")" != "$page_sid" ] && echo own || echo shared) $([ -n "$w" ] && [ "$p" = "$w" ] && echo under || echo "not under")"
+}
+restart() {  # restart NAME: exit code, first line, the rest as "status" prints it, messages
+    CGT="" "$WGS_SH" "$WGS_MODDIR/ctl.sh" restart > "$CG/$1.out" 2> "$CG/$1.err"
+    echo "$1.out=$? $(head -n 1 "$CG/$1.out") $([ "$(sed '1d; s/=.*//' "$CG/$1.out")" = "$keys" ] && echo same || echo other) $(tr '\n' ' ' < "$CG/$1.err")"
+    wd_facts "$1"
+}
+has() { tr -s ' \n' '\n\n' < "$2" 2>/dev/null | grep -qx "$1"; }
+# moved NOW FILE: the pid of the watchdog in NOW, or of a shell it descends
+# from already there when service.sh started; zero: a 0, see below
+moved() {
+    has "$w" "$1" && { echo yes; return; }
+    for p in $trail; do has "$p" "$2" && { echo yes; return; }; done
+    has 0 "$1" && { echo zero; return; }
+    echo "no ($(tr '\n' ' ' < "$1" 2>/dev/null))"
+}
+cdf() { cat "/proc/$1/coredump_filter" 2>/dev/null; }
+
+keys=$("$WGS_SH" "$WGS_MODDIR/ctl.sh" status 2>/dev/null | sed 's/=.*//')
+# the boot start, none of the files there
+rm -f "$S/tick"
+"$WGS_SH" "$WGS_MODDIR/service.sh" </dev/null > "$CG/boot.out" 2>&1 & b=$!
+wd_facts boot
+"$WGS_SH" "$WGS_MODDIR/service.sh" </dev/null >> "$CG/boot.out" 2>&1; rc=$?
+echo "boot=$([ "$w" = $b ] && echo itself) $([ -s "$S/tick" ] && echo tick) $rc $(wds | grep -c .) $(tr '\n' ' ' < "$CG/boot.out")"
+restart none
+# there, but: a full file system (the write fails), read-only ones (the open fails)
+for d in $DIRS; do : > "$d/cgroup.procs"; done
+head -c 8192 /dev/zero > /acct/fill 2>/dev/null
+for d in /sys/fs/cgroup /dev/memcg/apps /dev/cg2_bpf; do mount -o remount,bind,ro "$d"; done
+echo "refused=$({ echo 1 > /acct/cgroup.procs; } 2>/dev/null && echo no || echo yes) $({ echo 1 > /sys/fs/cgroup/cgroup.procs; } 2>/dev/null && echo no || echo yes)"
+restart refused
+# there and writable
+for d in $DIRS; do mount -o remount,bind,rw "$d"; done
+rm -f /acct/fill; for d in $DIRS; do : > "$d/cgroup.procs"; done
+rm -f "$CG"/rec/*
+restart files
+trail=$(tr '\0' '\n' < "/proc/$w/environ" | sed -n 's/^CGT=//p')
+for d in /acct /sys/fs/cgroup /dev/memcg/apps; do
+    n=${d##*/}
+    echo "$n=$(moved "$d/cgroup.procs" "$CG/rec/$n.start")"
+    echo "$n.mon=$(moved "$CG/rec/$n.mon" "$CG/rec/$n.start")"
+done
+pg=stays; for d in $DIRS; do has $$ "$d/cgroup.procs" && pg="moved ($d)"; done
+# a 0 moves its writer, and the file does not say who that was. Once more with
+# /proc/self/coredump_filter in its place: it is the writer's own, and like a
+# cgroup it goes on to children and through exec
+if grep -qx 0 /acct/cgroup.procs /sys/fs/cgroup/cgroup.procs /dev/memcg/apps/cgroup.procs; then
+    echo 0x33 > /proc/$$/coredump_filter; c=$(cdf $$)
+    ln -sf /proc/self/coredump_filter /sys/fs/cgroup/cgroup.procs
+    restart zero >/dev/null
+    echo "zero=$([ "$(cdf "$w")" = 00000000 ] && echo yes || echo "no (0 written by another process)")"
+    echo "zero.mon=$([ "$(cdf "$m")" = 00000000 ] && echo yes || echo "no (0 written by another process)")"
+    [ "$(cdf $$)" = "$c" ] || pg="moved (0)"
+fi
+a=$(wds); [ -z "$a" ] || kill $a 2>/dev/null
+i=0; while [ -n "$(wds)" ] && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+a=$(wds); [ -z "$a" ] || kill -9 $a 2>/dev/null
+echo "page=$pg"
+EOF
+    chmod 755 "$CG"/bin/* "$FAKES/cg-box"
+    conf "$WGS_DL/wg-CG-1.conf" 203.0.113.197:51820
+    ctl import wg-CG-1.conf >/dev/null; ctl set checks off >/dev/null; date +%s > "$STATE/fake_hs"; ctl up wg-CG-1 >/dev/null
+    CG="$CG" WGS_FAST=1000 unshare -m "$FAKES/cg-box" root > "$CG/facts" 2>"$CG/box.err" </dev/null; rc=$?
+    cg() { sed -n "s/^$1=//p" "$CG/facts"; }
+    # cg_moved KEY [.mon]: "zero" is decided by the run made for it
+    cg_moved() { r=$(cg "$1${2:-}"); [ "$r" = zero ] && r=$(cg "zero${2:-}"); echo "$r"; }
+    if [ "$rc" = 3 ]; then
+        echo "  skip (no mount namespace with a tmpfs here)"
+    else
+        # red before the repair
+        check "N1: restart: the watchdog is moved to the root group of /sys/fs/cgroup" yes "$(cg_moved cgroup)"
+        check "N1: restart: moved there before its ip monitor starts (a child stays where it was born)" yes "$(cg_moved cgroup .mon)"
+        check "N1: restart: the watchdog is moved to the root group of /acct" yes "$(cg_moved acct)"
+        check "N1: restart: the watchdog is moved to /dev/memcg/apps" yes "$(cg_moved apps)"
+        # as today
+        check "none of the files there: exit code, restarted=1, the status, no message" "0 restarted=1 same " "$(cg none.out)"
+        check "none of them there: one watchdog, watchdog.pid names it, service.sh in its cmdline, own session, ip monitor under it" "1 named 1 own under" "$(cg none.wd)"
+        check "the files refuse a write: exit code, restarted=1, the status, no message" "yes yes 0 restarted=1 same " "$(cg refused) $(cg refused.out)"
+        check "they refuse a write: one watchdog, named, service.sh, own session, ip monitor under it" "1 named 1 own under" "$(cg refused.wd)"
+        check "the files there: exit code, restarted=1, the status, no message" "0 restarted=1 same " "$(cg files.out)"
+        check "the files there: one watchdog, named, service.sh, own session, ip monitor under it" "1 named 1 own under" "$(cg files.wd)"
+        check "the page that called restart goes on and is not moved" stays "$(cg page)"
+        check "boot start: service.sh itself is the watchdog, ticks, a second start ends at once, no message" "itself tick 0 1 " "$(cg boot)"
+        check "boot start: one watchdog, named, ip monitor under it" "1 named 1 under" "$(cg boot.wd | sed 's/ own / /; s/ shared / /')"
+    fi
+    wd=$(cat "$STATE/watchdog.pid" 2>/dev/null)
+    [ -n "$wd" ] && grep -q service.sh "/proc/$wd/cmdline" 2>/dev/null && kill "$wd" 2>/dev/null
+    p=$(cat "$STATE/monitor.pid" 2>/dev/null); [ -n "$p" ] && kill "$p" 2>/dev/null
+    ctl down >/dev/null
+    rm -f "$FAKES/cg-box" "$WGS_DL/wg-CG-1.conf"
+fi
+
 if want basic; then
     echo "basic: import, up, handshake, kill switch, down"
     reset_state
