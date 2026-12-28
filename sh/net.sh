@@ -113,7 +113,8 @@ net_caps() {
 # $STATE/nets.
 nets_classify() {
     EXTRA=""; EXTRA_NAMES=""; NETS_ST=""
-    [ -n "$DEF" ] || return 0
+    # no default network (yet): the networks there are all count as "other"
+    [ -n "$DEF$NETS_ALL" ] || return 0
     _key=$(printf '%s' "$NETS_ALL" | tr '\n' ';')"|$NID"
     _c="$STATE/nets"
     _old=$(head -n 1 "$_c" 2>/dev/null)
