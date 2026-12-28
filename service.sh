@@ -21,7 +21,7 @@
 # Timers only for what has no event: WireGuard's 180 s handshake limit (looked
 # at when it could run out), the ping (CHECKS, as set), the end of a pause, a
 # network Android is still checking, a tunnel that is not up yet, the Google
-# Pay lookups (GPAY_EVERY s, while up), a Wi-Fi that has not said a trusted
+# Pay lookups (a pass every TICK s while up; Battery: with the screen on), a Wi-Fi that has not said a trusted
 # name (its first minute), and one full pass every FULL s to be safe.
 # No ip monitor or no inotifyd: the pass every 10 s, as before. No resetprop:
 # the screen is asked for instead.
@@ -298,7 +298,7 @@ screen_set() {
     _was=$SCR
     case "$1" in 1) SCR=off ;; 2) SCR=on ;; *) SCR=""; if screen_on; then SCR=on; else SCR=off; fi ;; esac
     [ "$SCR" = "$_was" ] && return
-    [ "$SCR" = on ] && { PINGED=0; [ "$S_GPAY" = 1 ] && if [ "$ST_STATE" = up ]; then gpay_plan "$NOW"; else at_most TICK_AT $((TICKED + GPAY_EVERY)); fi; }
+    [ "$SCR" = on ] && { PINGED=0; [ "$S_GPAY" = 1 ] && at_most TICK_AT $((TICKED + TICK)); }
     live_next      # on: check now; off: the Battery profile pauses the checks
 }
 # the type of the mobile radio changed: maybe a call on the other SIM took the
@@ -462,28 +462,19 @@ do_tick() {
     [ "$FEED_NEW" = 0 ] || { FEED_NEW=0; at_most TICK_AT $((NOW + 2)); }
     [ "$LOCK_OK" = 1 ] || { nat_matters && at_most N_AT $((NOW + TICK)); }
 }
-# gpay_plan TIME - a pass when Google Pay's addresses are due, counted from their
-# last lookup (a pass in between looks nothing up); overdue: at TIME
-gpay_plan() {
-    _ga=""; _gk=""; { read -r _ga _gk < "$STATE/gpay_at"; } 2>/dev/null
-    case "$_ga" in ""|*[!0-9]*) _ga=0 ;; esac
-    [ "$_gk" = "$DEFN|$NID" ] || _ga=0        # looked up on another network
-    _ga=$((_ga + GPAY_EVERY)); [ "$_ga" -gt "$NOW" ] || _ga=$1
-    at_most TICK_AT "$_ga"; unset _ga _gk
-}
 # when is the next one needed, if nothing is reported until then?
 plan() {
     TICK_AT=$((NOW + FULL)); HS_AT=$NEVER
-    # (in state error a recovery has no steps: the pace of the error, below)
-    if [ "$ST_STATE" != error ] && { { heal_active && [ ! -f "$STATE/suspended" ]; } || [ -f "$STATE/resumed_at" ]; }; then
+    if { heal_active && [ ! -f "$STATE/suspended" ]; } || [ -f "$STATE/resumed_at" ]; then
         TICK_AT=$((NOW + 2))        # a recovery's steps follow quickly (they wait while data is suspended)
     else
         case "$ST_STATE" in
             paused) [ -n "$ST_PAUSELEFT" ] && at_most TICK_AT $((NOW + ST_PAUSELEFT + 1)) ;;
             error) if [ "$ST_REASON" = endpoint_needs_ipv6 ]; then TICK_AT=$((NOW + TICK)); else TICK_AT=$((NOW + 60)); fi ;;
-            up) # a network Android has not finished checking; Google Pay's addresses
+            up) # a network Android has not finished checking; Google Pay's addresses:
+                # every TICK s, gpay_refresh (sh/net.sh) knows when a lookup is due
                 case "$ST_NETS" in *checking*) TICK_AT=$((NOW + TICK)) ;; esac
-                if [ "$S_GPAY" = 1 ] && { [ "$S_PROFILE" = always ] || [ -z "$SCR" ] || screen_on; }; then gpay_plan $((NOW + GPAY_EVERY)); fi ;;
+                if [ "$S_GPAY" = 1 ] && { [ "$S_PROFILE" = always ] || [ -z "$SCR" ] || screen_on; }; then TICK_AT=$((NOW + TICK)); fi ;;
             handshaking|down)
                 if [ -z "$DEF" ]; then :            # its return is an event
                 elif [ "$ST_REASON" = suspended ]; then TICK_AT=$((NOW + 60))

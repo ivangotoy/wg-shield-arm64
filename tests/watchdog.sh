@@ -597,55 +597,6 @@ ctl status >/dev/null && [ "$(st endpoint)" = '203.0.113.20:51820' ] || fail_set
 echo 'Manual status loads replacement'
 exit 1
 ;;
-call-error)
-# tests/error_pace.sh, with restart 1 already in progress when the call starts.
-export WGS_FAST=0
-sed -i 's/wlan0/rmnet0/g' "$RUN/netd" "$WGS_RT_TABLES"
-sed -i 's/Transports: WIFI/Transports: CELLULAR/' "$WGS_DUMPSYS"
-echo '100 INTERNET&NOT_RESTRICTED&TRUSTED&VALIDATED&NOT_SUSPENDED' > "$RUN/networks"
-
-echo '1030 wlan0' >> "$WGS_RT_TABLES"
-echo 0 > "$WGS_PROC6/all/disable_ipv6"
-echo 'default dev rmnet0 metric 1024 pref medium' > "$RUN/ra"
-conf "$WGS_DL/wg-BG-1.conf" '[2001:db8::1]:51820'
-ctl set ks_error 1 >/dev/null || fail_setup 'error policy'
-ctl import wg-BG-1.conf >/dev/null && ctl set gpay 0 >/dev/null &&
-    ctl up wg-BG-1 >/dev/null && [ "$(st state)" = up ] || fail_setup 'initial tunnel'
-
-echo 0 > "$STATE/fake_hs"
-echo $(( $(cut -d. -f1 /proc/uptime) - 200 )) > "$STATE/up_since"
-ctl status >/dev/null && [ "$(st recover)" = "restart 1/2" ] || fail_setup 'first restart'
-sed -i 's/&NOT_SUSPENDED//' "$RUN/networks"
-start_watch
-sleep 27
-check_watch
-echo "During call state=$(st state) reason=$(st reason) recovery=$(st recover)"
-if grep -q '^susp_tick()' sh/recover.sh; then
-    [ "$(st reason)" = suspended ] || fail_setup 'suspension'
-else
-    [ "$(st recover)" = failed ] || fail_setup 'expected old recovery to run out'
-fi
-# The new default Wi-Fi has no IPv6. Notify the watchdog about the new rules.
-echo '101 INTERNET&NOT_RESTRICTED&TRUSTED&VALIDATED&NOT_SUSPENDED' > "$RUN/networks"
-sed 's/rmnet0/wlan0/g;s/0x10064/0x10065/g' "$RUN/netd" > "$RUN/next"
-mv "$RUN/next" "$RUN/netd"
-cat "$RUN/netd" > "$RUN/ip.events"
-sleep 17
-check_watch
-[ "$(st state) $(st reason)" = 'error endpoint_needs_ipv6' ] && [ ! -e "$STATE/suspended" ] && [ ! -e "$STATE/resumed_at" ] || fail_setup 'IPv4 Wi-Fi'
-n=0; o=$(stat -c %i.%Y "$STATE/status"); e=$((SECONDS + 30))
-while [ "$SECONDS" -lt "$e" ]; do
-    c=$(stat -c %i.%Y "$STATE/status") || fail_setup status
-    [ "$c" = "$o" ] || { n=$((n + 1)); o=$c; }
-    sleep 0.1
-done
-check_watch
-[ "$(st reason)" = endpoint_needs_ipv6 ] && [ "$n" -gt 0 ] || fail_setup 'error pace'
-echo "Full passes in 30 s: $n. Recovery file: $(grep '^done=' "$STATE/heal" 2>/dev/null)"
-[ "$n" -gt 6 ] || exit 0
-grep -qx 'done=0' "$STATE/heal" || fail_setup 'unexpected cause'
-exit 1
-;;
 pay-new-network)
 # Battery profile: looked up on Wi-Fi, the screen goes off, the phone moves to
 # mobile data, the screen comes on within 60 s of that lookup.

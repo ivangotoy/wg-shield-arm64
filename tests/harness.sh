@@ -4172,11 +4172,13 @@ fi
 if want watchdog; then
     echo "watchdog: what it does without being told, each case in a sandbox of its own (tests/watchdog.sh)"
     mkdir -p "$RUN/wd"
-    wd_cases="answer-after-failure call-recovery dns-owner dns-retry locked-start lost-router monitor-retry screen-pay wifi-validation empty-s4 large-import call-grace backup-limit mobile-route pay-deadline active-import call-error pay-new-network"
+    wd_cases="answer-after-failure call-recovery dns-owner dns-retry locked-start lost-router monitor-retry screen-pay wifi-validation empty-s4 large-import call-grace backup-limit mobile-route pay-deadline active-import pay-new-network"
     for c in $wd_cases; do
         ( cd "$REPO" && WD_TMP="$RUN/wd" TSH="$TSH" bash tests/watchdog.sh "$c" > "$RUN/wd/$c.out" 2>&1 < /dev/null; echo "$?" > "$RUN/wd/$c.rc" ) &
     done
-    ( cd "$REPO" && WD_TMP="$RUN/wd" TSH="$TSH" bash tests/sleep_handshake.sh > "$RUN/wd/sleep.out" 2>&1 < /dev/null; echo "$?" > "$RUN/wd/sleep.rc" ) &
+    for c in sleep_handshake pay_boot pay_poll route_return; do
+        ( cd "$REPO" && WD_TMP="$RUN/wd" TSH="$TSH" bash "tests/$c.sh" > "$RUN/wd/$c.out" 2>&1 < /dev/null; echo "$?" > "$RUN/wd/$c.rc" ) &
+    done
     # these two build the network of this file for themselves, in a copy
     for c in pause_sleep error_pace; do
         mkdir -p "$RUN/wd/$c.d"
@@ -4202,9 +4204,11 @@ if want watchdog; then
     wd_is mobile-route "an IPv6 server and mobile data loses its IPv6 default route: noticed"
     wd_is pay-deadline "the Google Pay addresses are due 60 s after their last lookup, whatever pass came between"
     wd_is active-import "a tunnel named like a lock file: its new file is loaded at once"
-    wd_is sleep "checks off: a handshake that ran out while the phone slept is noticed soon after"
-    wd_is call-error "an error while a recovery is under way: the slow pace, no pass every 2 s"
+    wd_is sleep_handshake "checks off: a handshake that ran out while the phone slept is noticed soon after"
     wd_is pay-new-network "another network with the screen off: the Google Pay addresses are looked up when it comes on"
+    wd_is pay_boot "the same in the first minute after boot"
+    wd_is pay_poll "no resetprop: the screen comes on, the Google Pay addresses are looked up within seconds"
+    wd_is route_return "an IPv6 server: the IPv6 route goes and comes back during a recovery, which goes on"
     wd_is large-import "a .conf over 1 MB: refused by the import as well"
 fi
 

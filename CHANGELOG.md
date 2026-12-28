@@ -10,7 +10,7 @@ WG Shield stops only its own processes.
 
 ### Fork fixes after 2.10.1-ci34
 
-* **Upstream 2.10.2, 2.11 and 2.12 are in** (their sections in the changelog): the tunnel waits during a phone call on the other SIM, the watchdog sleeps until something changes, only the module's own processes are stopped. With Google Pay around the tunnel on (the default here) a full check also runs once a minute while the tunnel is up
+* **Upstream 2.10.2, 2.11 and 2.12 are in** (their sections in the changelog): the tunnel waits during a phone call on the other SIM, the watchdog sleeps until something changes, only the module's own processes are stopped. With Google Pay around the tunnel on (the default here) a full check still runs every 10 s while the tunnel is up (Battery profile: while the screen is on)
 * **Kill switch: the text a Wi-Fi sends about itself no longer lets apps around the tunnel** - its DHCP domain could read like the properties of a mobile operator's special network, and apps bound to that Wi-Fi then went around the tunnel
 * **A pause ends on time when the phone sleeps** - with the watchdog of 2.11 it went on until the phone had been awake for the rest of it
 * **A call during a recovery, and an answer after one that had given up** - the watchdog notices both within seconds
