@@ -10,8 +10,9 @@
 # the moment netd changes the default network (rule 31000), adds or removes
 # a network (16000) or an Android VPN (13000). The tick runs as soon as
 # netd has finished the change (nothing new for 0.2 s); a change that comes
-# during the tick wakes it again at once. Without the monitor
-# (it failed to start) the watchdog simply ticks every 10 s as before.
+# during the tick wakes it again at once; one that finds the lock held (a
+# WebUI poll) is tried again every second until the tick could run. Without
+# the monitor (it failed to start) the watchdog simply ticks every 10 s as before.
 MODDIR=${0%/*}
 . "$MODDIR/sh/common.sh"
 . "$MODDIR/sh/tunnels.sh"
@@ -117,14 +118,18 @@ trap 'mon_stop' EXIT
 trap 'wd_stop; mon_stop; exit 0' TERM INT
 
 n=0
+chg=0    # 1: a network change no tick has followed yet
 while :; do
     if shutting_down; then wlog INFO "watchdog: shutdown"; exit 0; fi
     if lock_try; then
+        chg=0
         wgs_tick
         rc=$?
         lock_release
         epoch_now > "$STATE/tick"
         if [ "$rc" = 2 ]; then exit 0; fi
+    elif [ "$chg" = 1 ]; then
+        wait_event 1; continue
     fi
     n=$((n + 1))
     if [ "$n" -lt "${WGS_FAST:-30}" ]; then t=2; else t=${WGS_TICK:-$TICK}; fi
@@ -137,7 +142,7 @@ while :; do
         _ws=$LIVE_EVERY; [ "$_ws" -gt "$left" ] && _ws=$left
         # a network change: tick now, and ask the tunnel at the next check
         # (even while down - it may work on the new network)
-        wait_event "$_ws" && { rm -f "$STATE/live_probe_at"; break; }
+        wait_event "$_ws" && { chg=1; rm -f "$STATE/live_probe_at"; break; }
         left=$((left - _ws))
         live_check || break
     done
