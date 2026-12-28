@@ -17,7 +17,7 @@ WG Shield stops only its own processes.
 * **DNS through the tunnel** is set again when the phone's firewall refused it once
 * **An AmneziaWG tunnel after another** no longer keeps values the new file leaves out
 * **A burst of network changes no longer hides one** - when the system drops reports because there are too many, the watchdog now checks everything
-* **Kill switch: app lookups stay in the tunnel while the module looks a server up** - with 1.1.1.1, 1.0.0.1 or 8.8.8.8 as the tunnel's DNS they could take rule 5001 out through your network; the rule now takes only queries without a network's mark
+* **Rule 5001, for the module's own lookups, no longer takes apps' lookups with it** - with 1.1.1.1, 1.0.0.1 or 8.8.8.8 as the tunnel's DNS, lookups of apps could go out through your network by that rule; it now takes only queries without a network's mark
 * **Kill switch: a network that comes while there is no default network yet stays in the tunnel** - the next check removed its rules again
 * **A network change during a WebUI check is followed within a second or so**, not at the next check 10 s later
 * **Restart WG Shield keeps working after the manager app is closed** - the new watchdog belonged to the app's control group (cgroup) and could be stopped with it
