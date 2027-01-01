@@ -92,15 +92,18 @@ NETSTACK_UID=1073   # AID_NETWORK_STACK: Android's validation / captive portal c
 DUMPSYS="${WGS_DUMPSYS:-/system/bin/dumpsys}"
 NETS_RECHECK=${WGS_NETS_RECHECK:-10}     # s: how often a network that is not validated yet is looked at again
 
-# "<netId> <capabilities>" for every network ConnectivityService has
+# "<netId> <capabilities>" for every network ConnectivityService has. Only what
+# a line begins with names its network: a DHCP domain further on can read like
+# another network's line, or bring a whole one (it may hold a line feed). So
+# nothing is said about a network whose lines differ
 net_caps() {
     "$DUMPSYS" connectivity 2>/dev/null | awk '
-        /NetworkAgentInfo\{network\{[0-9]+\}/ {
-            s = $0; sub(/.*NetworkAgentInfo\{network\{/, "", s); sub(/\}.*/, "", s)
-            if (seen[s]++) next
+        /^[ \t]*NetworkAgentInfo\{network\{[1-9][0-9]*\}/ {
+            s = $0; sub(/^[^0-9]*/, "", s); sub(/\}.*/, "", s)
             c = "-"; if (match($0, /Capabilities: [^ ]+/)) c = substr($0, RSTART + 14, RLENGTH - 14)
-            print s, c
-        }'
+            if (!(s in caps)) caps[s] = c; else if (caps[s] != c) caps[s] = ""
+        }
+        END { for (s in caps) if (caps[s] != "") print s, caps[s] }'
 }
 
 # net_dhcp TABLE_NAME - 0 for a network whose dumpsys line holds text the
@@ -174,12 +177,13 @@ nets_classify() {
             if [ "$1" = "$NID" ]; then _cl=default
             elif [ "$3" -ge 2 ]; then _cl=outside
             else
-                _cp=$(echo "$_caps" | awk -v n="$2" '$1 == n { print $2; exit }')
+                # (printf: mksh's echo makes a new line of a "\n" in a DHCP domain)
+                _cp=$(printf '%s\n' "$_caps" | awk -v n="$2" '$1 == n { print $2; exit }')
                 case "&$_cp&" in
                     *"&INTERNET&"*) case "&$_cp&" in
                         *"&NOT_RESTRICTED&"*) case "&$_cp&" in *"&VALIDATED&"*) _cl=tunnel ;; *) _cl=checking ;; esac ;;
                         *) _cl=outside ;; esac ;;
-                    "&&") _cl=checking ;;          # not in dumpsys (yet): captured, look again soon
+                    "&&") _cl=checking ;;          # not in dumpsys (yet), or not clear: captured, look again soon
                     *) _cl=outside ;;              # e.g. an MMS-only network
                 esac
                 [ "$_cl" = outside ] && net_dhcp "$4" && _cl=checking
@@ -1591,10 +1595,13 @@ wgs_tick() {
         ST_PAUSELEFT=""
         shutting_down && return 2
         tunnel_ensure "$S_ACTIVE"; rc=$?
-        ST_TYPE=$T_TYPE
         if [ "$rc" = 1 ]; then
             # at shutdown netd and the links go away - not a tunnel error
             shutting_down && return 2
+            heal_error && rc=4    # the recovery's tunnel, not the user's: its next step is done
+        fi
+        ST_TYPE=$T_TYPE
+        if [ "$rc" = 1 ]; then
             ST_STATE=error; ST_REASON=$ERR
             # teardown only when something is left (not at every tick in error)
             if error_blocks; then error_block || return 2; elif anything_present; then teardown; fi
@@ -1604,7 +1611,7 @@ wgs_tick() {
             if [ "$rc" = 3 ]; then
                 ST_STATE=handshaking; ST_REASON=resolving
                 [ -n "$DEF" ] || ST_REASON=no_network
-            else
+            elif [ "$rc" = 0 ]; then
                 hs=$(wg_handshake); now=$(epoch_now)
                 if [ "$hs" -gt 0 ] 2>/dev/null; then
                     age=$(( now - hs )); [ "$age" -lt 0 ] && age=0
@@ -1622,7 +1629,7 @@ wgs_tick() {
                 fi
             fi
             # self-healing (sh/recover.sh): restarts, maybe another tunnel
-            heal_tick
+            [ "$rc" = 4 ] || heal_tick
             heal_status
             ST_TYPE=$T_TYPE
             st_endpoint

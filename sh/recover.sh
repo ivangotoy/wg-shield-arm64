@@ -34,7 +34,9 @@
 # whole time (table 51820's unreachable route stays while wgs0 is recreated).
 # A restart that fixed it is only logged; a switch or a failure is notified.
 # The attempt is forgotten when the tunnel answers, the user changes the
-# tunnel / pauses / turns it off, or the network changes.
+# tunnel / pauses / turns it off, or the network changes - after a switch it
+# goes on there: an error of a tunnel the user did not pick is a failed step
+# (heal_error), never the state error.
 #
 # Mobile data suspended (net_suspended: usually a phone call on the other SIM):
 # no server can answer then, so missing answers and handshakes say nothing
@@ -94,7 +96,8 @@ screen_on() {
 # restarted forever; for it the handshake rule alone decides)
 # (Checks off: nothing is pinged, so no tunnel counts - the handshake decides)
 tun_pingable() { [ "$S_CHECKS" != off ] && grep -qxF -e "$1" "$STATE/pingable" 2>/dev/null; }
-heal_active() { [ -f "$STATE/heal" ] && ! grep -q '^done=1' "$STATE/heal" 2>/dev/null; }
+# (def= empty: no network, it waits)
+heal_active() { [ -f "$STATE/heal" ] && ! grep -q -e '^done=1' -e '^def=$' "$STATE/heal" 2>/dev/null; }
 
 live_reset() { rm -f "$STATE/dead_at" "$STATE/live_probe_at" "$STATE/alive_at"; }
 
@@ -504,18 +507,33 @@ heal_next() {
     unset _what _hint
 }
 
+# called by wgs_tick when the active tunnel cannot be used (ERR): 0 = the
+# recovery picked it, not the user, and has taken its next step
+heal_error() {
+    heal_load
+    [ -n "$H_ORIG" ] && [ "$H_CUR" = "$S_ACTIVE" ] && [ "$H_CUR" != "$H_ORIG" ] || return 1
+    wlog WARN "recovery: $H_CUR cannot be used ($ERR)"
+    H_DEF=$DEF
+    heal_next
+    return 0
+}
+
 # called by wgs_tick once the tunnel is loaded and its state is known
 # (ST_STATE up / handshaking / down); may change the active tunnel
 heal_tick() {
     heal_load
     if [ -n "$H_ORIG" ]; then
         # the user picked another tunnel, or the network changed: start over
-        if [ "$H_CUR" != "$S_ACTIVE" ] || [ "$H_DEF" != "$DEF" ]; then
-            [ "$H_CUR" != "$S_ACTIVE" ] && wlog INFO "recovery: tunnel changed by the user - stopped"
+        # (on a tunnel the recovery picked: that step starts over)
+        if [ "$H_CUR" != "$S_ACTIVE" ]; then
+            wlog INFO "recovery: tunnel changed by the user - stopped"
             heal_clear
+        elif [ "$H_DEF" != "$DEF" ]; then
+            if [ "$H_CUR" = "$H_ORIG" ]; then heal_clear; else H_DEF=$DEF; H_AT=$(mono_now); heal_save; fi
         fi
     fi
     susp_tick && return 0
+    [ -n "$DEF" ] || return 0
     case "$ST_STATE" in
         up)
             if [ -n "$H_ORIG" ]; then
@@ -545,7 +563,6 @@ heal_tick() {
             ;;
         down)
             case "$ST_REASON" in no_handshake|no_answer) : ;; *) return 0 ;; esac
-            [ -n "$DEF" ] || return 0
             [ "$H_DONE" = 1 ] && return 0
             if [ -z "$H_ORIG" ]; then
                 H_ORIG=$S_ACTIVE; H_CUR=$S_ACTIVE; H_STEP=0; H_TRIED=""; H_DEF=$DEF

@@ -144,7 +144,7 @@ Tunnels and settings are kept on update.
 | **Waiting** | The phone suspended mobile data, usually during a call on the other SIM - the tunnel stays as it is and goes on by itself |
 | **Down** | Nothing answers through the tunnel (or no handshake for 180 s) and self-healing could not fix it - kill switch on: no internet; off: direct until it answers again |
 | **Paused** | You paused it, a VPN app is connected, or the phone is on a trusted Wi-Fi - direct connection |
-| **Error** | The tunnel cannot be built (file gone or no longer valid, a kernel without WireGuard, an AmneziaWG tunnel on a kernel without AmneziaWG, the `wg` / `awg` tool missing or refusing it, an IPv6 server address with no IPv6 on the network or IPv6 off on the phone) - direct connection, the banner says why. With **Kill switch on error** on (Settings, `ctl.sh set ks_error 1`; off by default) and the kill switch on: no internet, like **Down** - until the tunnel can be built, another one is switched on, or the tunnel is turned off |
+| **Error** | The tunnel cannot be built (file gone or no longer valid, a kernel without WireGuard, an AmneziaWG tunnel on a kernel without AmneziaWG, the `wg` / `awg` tool missing or refusing it, an IPv6 server address with no IPv6 on the network or IPv6 off on the phone) - direct connection, the banner says why (during an auto-switch: the next tunnel instead). With **Kill switch on error** on (Settings, `ctl.sh set ks_error 1`; off by default) and the kill switch on: no internet, like **Down** - until the tunnel can be built, another one is switched on, or the tunnel is turned off |
 | **Off** | No tunnel switched on - your normal connection |
 
 ---
