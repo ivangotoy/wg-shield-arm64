@@ -6551,6 +6551,7 @@ if want v6_bound; then
     check "a socket that is not bound (root's too), also with a network picked: into the tunnel" "wgs0 wgs0 wgs0 wgs0" "$(vb_free)"
     check "bound to the default network's interface (no mark, its mark, the network picked): blocked" "blocked blocked blocked" "$(vb_bound wlan0 0x64)"
     check "bound to the interface of mobile data kept up next to it: blocked" "blocked blocked blocked" "$(vb_bound rmnet0 0x65)"
+    check "one network picked, bound to the interface of another: blocked, its LAN stays reachable" "blocked blocked blocked wlan0 rmnet0" "$(vb $X oif wlan0 mark 0x10065) $(vb $X oif rmnet0 mark 0x10064) $(vb $X oif wlan0 mark 0x10068) $(vb 2001:db8:1::77 oif wlan0 mark 0x10065) $(vb 2001:db8:2::77 oif rmnet0 mark 0x10064)"
     if command -v python3 >/dev/null; then
         # real sockets with netd's mark of an ordinary app socket; what comes out is read at the Wi-Fi's other end,
         # up to a last packet to ff02::1 that is always sent

@@ -9,7 +9,7 @@
 #   5011  iif lo lookup <default>_local suppress_prefixlength 0          LAN (only while an Android VPN exists)
 #   5012  iif lo lookup <default table> suppress_prefixlength 0          LAN, gateway
 #   5013  iif lo fwmark <other>/0xffff lookup <its table> suppress_prefixlength 0   its LAN stays local
-#         (with 5023 also: oif <its interface> fwmark 0x0/0x10000, IPv6)
+#         (with 5023 also: oif <its interface>, IPv6)
 #   5014  iif lo fwmark <net>/0xffff uidrange <uid>-<uid> lookup <its table>      Android's own check of it, login page
 #   5015  iif lo uidrange <Play services> to <address> lookup <default net table>  Google Pay's payment server (gpay_*)
 #         (IPv6 while the tunnel carries IPv6 and the network has none: unreachable - Play services takes IPv4)
@@ -18,7 +18,7 @@
 #   5020  iif lo fwmark 0x0/0x10000        lookup 51820                  all traffic not bound to a network
 #   5021  iif lo fwmark <netId>/0xffff     lookup 51820                  traffic bound to the default network
 #   5022  iif lo fwmark <other>/0xffff     lookup 51820                  traffic bound to another internet network
-#   5023  iif lo oif <interface> fwmark 0x0/0x10000 | <net>/0xffff  unreachable   IPv6 bound to the interface (bound_want)
+#   5023  iif lo oif <interface>           unreachable                   IPv6 bound to the interface (bound_want)
 # IPv6: 5010-5014 the same, no 5016; 5020-5022 through the tunnel or unreachable (nothing may go around it).
 # Table 51820: default dev wgs0 + unreachable default metric 4096 (kill switch backstop).
 #
@@ -584,8 +584,9 @@ wifi_nets() {
 # interface (SO_BINDTODEVICE, IPV6_PKTINFO) goes nowhere (5023). For such a
 # socket the kernel skips every route of another interface in table 51820,
 # the unreachable one too (rt6_score_route), and would go on to netd's rule
-# 17000. lan (not the default network, that one has 5012): its LAN stays
-# reachable without a mark (5013). Interface not known (yet): by the mark alone.
+# 17000, which asks for no netId: nor do these. lan (not the default network,
+# that one has 5012): its LAN stays reachable (5013). Interface not known
+# (yet): by the mark alone.
 bound_rules() {
     case "$2" in
         *[!0-9]*) _bi=$2 ;;
@@ -593,21 +594,19 @@ bound_rules() {
     esac
     if [ -n "$_bi" ]; then
         # its table by number only, as in rules_want
-        case "$3:$2" in lan:*[!0-9]*) : ;; lan:*) echo "-6 rule add pref 5013 iif lo oif $_bi fwmark 0x0/0x10000 lookup $2 suppress_prefixlength 0" ;; esac
-        echo "-6 rule add pref 5023 iif lo oif $_bi fwmark 0x0/0x10000 unreachable"
+        case "$3:$2" in lan:*[!0-9]*) : ;; lan:*) echo "-6 rule add pref 5013 iif lo oif $_bi lookup $2 suppress_prefixlength 0" ;; esac
+        echo "-6 rule add pref 5023 iif lo oif $_bi unreachable"
+    else
+        echo "-6 rule add pref 5023 iif lo fwmark $1/0xffff unreachable"
     fi
-    echo "-6 rule add pref 5023 iif lo${_bi:+ oif $_bi} fwmark $1/0xffff unreachable"
     unset _bi
 }
 # bound_want - bound_rules of every captured network while IPv6 goes through
-# the tunnel (else 5020-5022 are unreachable themselves). Each line once: two
-# networks can be on one interface while netd replaces one
+# the tunnel (else 5020-5022 are unreachable themselves)
 bound_want() {
     [ "$V6ON" = 1 ] || return 0
-    {
-        [ -z "$NID" ] || bound_rules "$NID" "$DEFN"
-        for _be in $EXTRA; do bound_rules "${_be%%:*}" "${_be#*:}" lan; done
-    } | awk '!s[$0]++'
+    [ -z "$NID" ] || bound_rules "$NID" "$DEFN"
+    for _be in $EXTRA; do bound_rules "${_be%%:*}" "${_be#*:}" lan; done
 }
 
 # rules_want CAPTURE(0|1) - every rule we want, one per line, as arguments
@@ -718,7 +717,9 @@ rules_apply() {
     # is on - root's DNS to that resolver would keep going around the tunnel
     while "$IP" rule del pref 5001 2>/dev/null; do :; done
     _b="$STATE/rules.batch.$$"
-    rules_want "$1" > "$_b.new"
+    # each line once: a network can have two interfaces, and two networks one
+    # while netd replaces one of them - the kernel keeps a rule once
+    rules_want "$1" | awk '!s[$0]++' > "$_b.new"
     cat "$STATE/rules.want" "$STATE/rules.took" 2>/dev/null | sort -u > "$_b.old"
     cat "$_b.new" "$STATE/rules.fast" 2>/dev/null | sort -u > "$_b.sorted"
     ip_batch "$_b.new"
