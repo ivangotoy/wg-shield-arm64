@@ -141,7 +141,8 @@ net_suspended() {
 #   EXTRA     "<netId hex>:<table> ..." other networks to send through the tunnel
 #   NETS_ST   "<table>/<class>,..." for the status file; class = default |
 #             tunnel | checking (not validated yet) | outside (carrier service
-#             network, or no internet)
+#             network, or no internet; Wi-Fi, Ethernet, USB or Bluetooth
+#             without internet: checking)
 # dumpsys only runs when the set of networks changed (or one is still being
 # checked by Android, at most every NETS_RECHECK s); the answer is kept in
 # $STATE/nets.
@@ -883,7 +884,7 @@ resolve_host() {
 # DNAT to 127.x, the same check VPN Hotspot uses): it answers DNS itself and
 # its own queries already go through the tunnel. When it is paused or in
 # failsafe its DNAT is gone and the tunnel's DNS takes over.
-# Every read is iptables-save (no xtables lock: wg-quick and other modules
+# Every read is iptables-save, or iptables -S without it (no xtables lock: wg-quick and other modules
 # fail while someone holds it); iptables is called only to change rules and by service.sh ino_start.
 #
 # LAN DNS through the tunnel (setting LANDNS=1, off by default; IPv4): the

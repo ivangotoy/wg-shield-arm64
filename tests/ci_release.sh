@@ -72,6 +72,7 @@
 #   notes_*       the release body's changelog section (see there)
 #   rerun_*       a run started again after another release (see there)
 #   pin_*         the wg and awg in the zip against build.sh's pins (see there)
+#   push_newer, up_oddver, tree_link  (see there)
 #   build         (with TREE, a module source tree) the build step's own
 #                 part (build-user) with TREE's module-ci.conf: what the
 #                 module zip holds at its top level

@@ -21,8 +21,9 @@
 # Timers only for what has no event: WireGuard's 180 s handshake limit (looked
 # at when it could run out), the ping (CHECKS, as set), the end of a pause, a
 # network Android is still checking, a tunnel that is not up yet, the Google
-# Pay lookups (a pass every TICK s while up; Battery: with the screen on), a Wi-Fi that has not said a trusted
-# name (its first minute), and one full pass every FULL s to be safe.
+# Pay lookups (a pass every TICK s while up; Battery: with the screen on, or
+# without screen events), a Wi-Fi that has not said a trusted name (its first
+# minute), and one full pass every FULL s to be safe.
 # No ip monitor or no inotifyd: the pass every 10 s, as before. No resetprop:
 # the screen is asked for instead.
 # A pass that finds the lock held (a WebUI poll) is tried again every second
@@ -41,7 +42,7 @@ echo $$ > "$STATE/watchdog.pid"
 QUIET_ON_SHUTDOWN=1
 wlog INFO "watchdog started (pid $$)"
 
-TICK=${WGS_TICK:-$TICK}         # s: the quick pace (not up yet, a source missing)
+TICK=${WGS_TICK:-$TICK}         # s: the quick pace (not up yet, a source missing, Google Pay, a network being checked)
 FULL=${WGS_FULL:-900}           # s: a full pass although nothing was reported
 FAST=${WGS_FAST:-30}            # passes 2 s apart after the start, until the tunnel is up
 NEVER=2000000000                # mksh counts in 32 bits
@@ -133,8 +134,8 @@ prop_feed() {
 }
 
 # props_start - at boot the screen property is still empty (it comes with the
-# first change of the screen), so this is asked again: at every pass, and with
-# the first 100 checks that are due
+# first change of the screen), so this is asked again: at a pass and at
+# a check that is due, 100 times in all
 SCR_TRIES=100
 props_start() {
     [ "$FIFO_OK" = 1 ] && [ -x "$RESETPROP" ] || return
