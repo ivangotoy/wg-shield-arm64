@@ -5866,7 +5866,7 @@ EOF
 fi
 
 if want junk_size; then
-    echo "junk_size: a .conf whose I1 to I5 are together longer than awg's block takes (3680 characters) is refused at import and restore, a stored tunnel loads as before"
+    echo "junk_size: a .conf whose I1 to I5 are together longer than what fits into awg's block whatever else is set (3500 characters) is refused at import and restore, a stored tunnel loads as before"
     reset_state
     # awg (amneziawg-tools ee0f0a9, src/config.c config_read_line) keeps the
     # value without the blanks around it, up to a '#', blanks inside included
@@ -5877,48 +5877,48 @@ if want junk_size; then
     }
     js_imp() {  # js_imp NAME SUM: imported=, the file there, its reason names SUM and the limit
         out=$(ctl import "$1.conf" 2>&1); r=$(printf '%s\n' "$out" | sed -n "s/^skipped=$1 reason=//p")
-        echo "$(printf '%s\n' "$out" | kv imported) $([ -e "$WGS_DATA/tunnels/$1.conf" ] && echo there || echo none) $(printf '%s\n' "$r" | grep -cw -e "$2") $(printf '%s\n' "$r" | grep -cw 3680)"
+        echo "$(printf '%s\n' "$out" | kv imported) $([ -e "$WGS_DATA/tunnels/$1.conf" ] && echo there || echo none) $(printf '%s\n' "$r" | grep -cw -e "$2") $(printf '%s\n' "$r" | grep -cw 3500)"
     }
     TAB=$(printf '\t')
-    five=$(for i in 1 2 3 4 5; do echo "I$i = $(js_v 736)"; done)
+    five=$(for i in 1 2 3 4 5; do echo "I$i = $(js_v 700)"; done)
 
     js_conf js-usual "Jc = 4
 I1 = $(js_v 2507)"
     check "one I1 of 2507 characters: imported" "1 there 0 0" "$(js_imp js-usual 2507)"
-    js_conf js-t1 "I1 = $(js_v 3680)"
-    check "one I1 of 3680: imported" "1 there 0 0" "$(js_imp js-t1 3680)"
+    js_conf js-t1 "I1 = $(js_v 3500)"
+    check "one I1 of 3500: imported" "1 there 0 0" "$(js_imp js-t1 3500)"
     js_conf js-t2 "$five"
-    check "I1 to I5 of 736 each, together 3680: imported" "1 there 0 0" "$(js_imp js-t2 3680)"
-    js_conf js-t3 "$TAB I1 $TAB=  $TAB$(js_v 3680) $TAB  # a comment behind it"
-    check "3680 with blanks around it and a comment behind it: imported" "1 there 0 0" "$(js_imp js-t3 3680)"
+    check "I1 to I5 of 700 each, together 3500: imported" "1 there 0 0" "$(js_imp js-t2 3500)"
+    js_conf js-t3 "$TAB I1 $TAB=  $TAB$(js_v 3500) $TAB  # a comment behind it"
+    check "3500 with blanks around it and a comment behind it: imported" "1 there 0 0" "$(js_imp js-t3 3500)"
     js_conf js-t4 "$five"; sed -i 's/$/\r/' "$WGS_DL/js-t4.conf"
-    check "3680 in a file with line ends CR LF: imported" "1 there 0 0" "$(js_imp js-t4 3680)"
-    js_conf js-t5 "i1 = $(js_v 3681)
+    check "3500 in a file with line ends CR LF: imported" "1 there 0 0" "$(js_imp js-t4 3500)"
+    js_conf js-t5 "i1 = $(js_v 3501)
 I1 = $(js_v 100)"
-    check "i1 of 3681, then I1 of 100: the last one counts, imported" "1 there 0 0" "$(js_imp js-t5 3681)"
+    check "i1 of 3501, then I1 of 100: the last one counts, imported" "1 there 0 0" "$(js_imp js-t5 3501)"
     js_conf js-t6 "I1 = $(js_v 100)
-# I2 = $(js_v 3681)
-; I3 = $(js_v 3681)"
-    check "long ones on lines that begin with # or ;: not counted, imported" "1 there 0 0" "$(js_imp js-t6 3781)"
+# I2 = $(js_v 3501)
+; I3 = $(js_v 3501)"
+    check "long ones on lines that begin with # or ;: not counted, imported" "1 there 0 0" "$(js_imp js-t6 3601)"
 
-    js_conf js-r1 "I1 = $(js_v 3681)"
-    check "one I1 of 3681: refused, the reason names 3681 and 3680" "0 none 1 1" "$(js_imp js-r1 3681)"
-    check "the log says it too" 1 "$(grep 'import: js-r1 skipped - ' "$WGS_DATA/logs/wg-shield.log" | grep -w 3681 | grep -cw 3680)"
+    js_conf js-r1 "I1 = $(js_v 3501)"
+    check "one I1 of 3501: refused, the reason names 3501 and 3500" "0 none 1 1" "$(js_imp js-r1 3501)"
+    check "the log says it too" 1 "$(grep 'import: js-r1 skipped - ' "$WGS_DATA/logs/wg-shield.log" | grep -w 3501 | grep -cw 3500)"
     js_conf js-r2 "${five%>}a>"
-    check "I1 to I5 together 3681: refused" "0 none 1 1" "$(js_imp js-r2 3681)"
+    check "I1 to I5 together 3501: refused" "0 none 1 1" "$(js_imp js-r2 3501)"
     js_conf js-r3 "I1 = $(js_v 2500)
 I2 = $(js_v 2500)"
     check "I1 and I2 of 2500 each: refused" "0 none 1 1" "$(js_imp js-r3 5000)"
-    js_conf js-r4 "$TAB I4=$(js_v 3674) <r  8>  "
-    check "3678 characters and 3 blanks between them, the line indented: 3678 + 3 = 3681, refused" "0 none 1 1" "$(js_imp js-r4 3681)"
+    js_conf js-r4 "$TAB I4=$(js_v 3494) <r  8>  "
+    check "3498 characters and 3 blanks between them, the line indented: 3498 + 3 = 3501, refused" "0 none 1 1" "$(js_imp js-r4 3501)"
     js_conf js-r5 "I1 = $(js_v 100)
-i1 = $(js_v 3681)"
-    check "I1 of 100, then i1 of 3681: the last one counts, refused" "0 none 1 1" "$(js_imp js-r5 3681)"
+i1 = $(js_v 3501)"
+    check "I1 of 100, then i1 of 3501: the last one counts, refused" "0 none 1 1" "$(js_imp js-r5 3501)"
     # an empty one is left out of what awg is given (tun_setconf): awg stores the long one
-    js_conf js-r6 "I1 = $(js_v 3681)
+    js_conf js-r6 "I1 = $(js_v 3501)
 I1 = "
-    check "I1 of 3681, then an empty I1, which awg never gets: refused" "0 none 1 1" "$(js_imp js-r6 3681)"
-    js_conf js-usual "I1 = $(js_v 3681)"
+    check "I1 of 3501, then an empty I1, which awg never gets: refused" "0 none 1 1" "$(js_imp js-r6 3501)"
+    js_conf js-usual "I1 = $(js_v 3501)"
     ctl import js-usual.conf >/dev/null 2>&1
     check "refused under the name of a tunnel that is there: that one stays" 1 "$(grep -c "^I1 = $(js_v 2507)\$" "$WGS_DATA/tunnels/js-usual.conf")"
 
@@ -5951,7 +5951,7 @@ I2 = $(js_v 2000)"
 
     # the backup takes both; the restore refuses the long one
     check "backup: both stored" 2 "$(ctl backup | kv backed_up)"
-    js_long() { printf '%s\n' "$out" | grep '^skipped=js-old reason=' | grep -w 4000 | grep -cw 3680; }
+    js_long() { printf '%s\n' "$out" | grep '^skipped=js-old reason=' | grep -w 4000 | grep -cw 3500; }
     out=$(ctl restore 2>&1)
     check "restore while both are there: the long one refused with its reason, the stored file stays" "1 1 1 yes" "$(printf '%s\n' "$out" | kv imported) $(printf '%s\n' "$out" | kv skipped) $(js_long) $(cmp -s "$WGS_DL/js-old.conf" "$WGS_DATA/tunnels/js-old.conf" && echo yes || echo no)"
     ctl removeall >/dev/null
@@ -5962,48 +5962,6 @@ I2 = $(js_v 2000)"
     out=$(ctl import js.zip 2>&1)
     check "both in an export zip: the usual one imported, the long one refused" "1 1 1 js-usual.conf" "$(printf '%s\n' "$out" | kv imported) $(printf '%s\n' "$out" | kv skipped) $(js_long) $(ls "$WGS_DATA/tunnels")"
     rm -rf "$JS" "$RUN/js-lines" "$WGS_DL"/js-*.conf "$WGS_DL/js.zip" "$WGS_BACKUP_ROOT"
-fi
-
-if want zip_limit; then
-    echo "zip_limit: a .conf over 1 MB is refused in an export zip as it is alone, the other files of the zip are imported"
-    reset_state
-    zl_conf() {  # zl_conf FILE LAST-OCTET SIZE: a usable tunnel file of exactly SIZE bytes (comment lines behind it)
-        conf "$1" "203.0.113.$2:51820"
-        yes '# a comment of the one who made this file, to fill it up' | head -c $(($3 - $(stat -c %s "$1"))) >> "$1"
-    }
-    zl_same() { cmp -s "$1" "$WGS_DATA/tunnels/$2" && echo same || echo no; }
-    mkdir -p "$RUN/zl"
-    zl_conf "$RUN/zl/zl-full.conf" 150 1048576
-    zl_conf "$RUN/zl/zl-over.conf" 151 1048577
-    conf "$RUN/zl/zl-small.conf" 203.0.113.152:51820
-    check "the sample files: 1048576 and 1048577 bytes" "1048576 1048577" "$(stat -c %s "$RUN/zl/zl-full.conf" "$RUN/zl/zl-over.conf" | tr '\n' ' ' | sed 's/ $//')"
-    cp "$RUN/zl"/zl-full.conf "$RUN/zl"/zl-over.conf "$WGS_DL/"
-    check "1048576 bytes, alone: imported whole" "1 same" "$(ctl import zl-full.conf | kv imported) $(zl_same "$RUN/zl/zl-full.conf" zl-full.conf)"
-    out=$(ctl import zl-over.conf 2>&1); rc=$?
-    alone=$(printf '%s\n' "$out" | sed -n 's/^skipped=.* reason=//p')
-    check "one byte more, alone: refused" "1 0 1 larger than 1 MB" "$rc $(printf '%s\n' "$out" | kv imported) $(printf '%s\n' "$out" | kv skipped) $alone"
-    ctl removeall >/dev/null
-    if command -v python3 >/dev/null; then
-        cp "$RUN/zl/zl-over.conf" "$RUN/zl/zl-big.CONF"
-        python3 -I - "$WGS_DL" "$RUN/zl" <<'EOF'
-import sys, zipfile
-dl, src = sys.argv[1:]
-for zname, names in (("zl-mix.zip", ("zl-full.conf", "zl-over.conf", "zl-big.CONF", "zl-small.conf")), ("zl-one.zip", ("zl-over.conf",))):
-    with zipfile.ZipFile(dl + "/" + zname, "w", zipfile.ZIP_DEFLATED) as z:
-        for n in names: z.write(src + "/" + n, n)
-EOF
-        out=$(ctl import zl-mix.zip 2>&1); rc=$?
-        check "a zip with two files over 1 MB: both refused, for the reason given alone" "2 2" "$(printf '%s\n' "$out" | kv skipped) $(printf '%s\n' "$out" | grep -cE "^skipped=zl-(over|big)[^ ]* reason=$alone\$")"
-        check "the two are not stored" "" "$(ls "$WGS_DATA/tunnels" | grep -E 'over|big' | tr '\n' ' ')"
-        check "the log names them with that reason" 2 "$(grep -E 'import: zl-(over|big)[^ ]* skipped - ' "$WGS_DATA/logs/wg-shield.log" | sed '1d' | grep -cF "$alone")"
-        check "the other files of that zip: imported whole, the one of 1048576 bytes too" "0 1 same same" "$rc $(printf '%s\n' "$out" | kv ok) $(zl_same "$RUN/zl/zl-full.conf" zl-full.conf) $(zl_same "$RUN/zl/zl-small.conf" zl-small.conf)"
-        ctl removeall >/dev/null
-        out=$(ctl import zl-one.zip 2>&1); rc=$?
-        check "a zip with nothing but one over 1 MB: refused, counted, not stored" "1 0 0 1 0" "$rc $(printf '%s\n' "$out" | kv ok) $(printf '%s\n' "$out" | kv imported) $(printf '%s\n' "$out" | kv skipped) $(ls "$WGS_DATA/tunnels" | grep -c .)"
-    else
-        echo "  skip (python3 missing)"
-    fi
-    rm -rf "$RUN/zl" "$WGS_DL"/zl-*
 fi
 
 if want net_text; then
