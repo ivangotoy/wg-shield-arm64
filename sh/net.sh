@@ -1627,7 +1627,7 @@ wgs_tick() {
         ST_STATE=paused; ST_REASON="android_vpn"
     elif trust_check; then
         ST_STATE=paused; ST_REASON=trusted_wifi
-    elif ! tun_exists "$S_ACTIVE" && ! heal_picked; then
+    elif ! tun_exists "$S_ACTIVE"; then
         ST_STATE=error; ST_REASON=tunnel_missing
     else
         ST_STATE=on
@@ -1648,13 +1648,10 @@ wgs_tick() {
         ST_PAUSELEFT=""
         shutting_down && return 2
         tunnel_ensure "$S_ACTIVE"; rc=$?
+        ST_TYPE=$T_TYPE
         if [ "$rc" = 1 ]; then
             # at shutdown netd and the links go away - not a tunnel error
             shutting_down && return 2
-            heal_error && rc=4    # the recovery's tunnel, not the user's: it has dealt with it
-        fi
-        ST_TYPE=$T_TYPE
-        if [ "$rc" = 1 ]; then
             ST_STATE=error; ST_REASON=$ERR
             # teardown only when something is left (not at every tick in error)
             if error_blocks; then error_block || return 2; elif anything_present; then teardown; fi
@@ -1664,7 +1661,7 @@ wgs_tick() {
             if [ "$rc" = 3 ]; then
                 ST_STATE=handshaking; ST_REASON=resolving
                 [ -n "$DEF" ] || ST_REASON=no_network
-            elif [ "$rc" = 0 ]; then
+            else
                 hs=$(wg_handshake); now=$(epoch_now)
                 if [ "$hs" -gt 0 ] 2>/dev/null; then
                     age=$(( now - hs )); [ "$age" -lt 0 ] && age=0
@@ -1682,7 +1679,7 @@ wgs_tick() {
                 fi
             fi
             # self-healing (sh/recover.sh): restarts, maybe another tunnel
-            [ "$rc" = 4 ] || heal_tick
+            heal_tick
             heal_status
             ST_TYPE=$T_TYPE
             st_endpoint
