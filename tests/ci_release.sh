@@ -373,7 +373,7 @@ uj=$(git --git-dir="$U/forge.git" show main:update.json | python3 -I -c 'import 
 echo "up_version: rc=$rc update_json=$uj $(git --git-dir="$U/forge.git" show main:module.prop | grep -E '^(version|versionCode)=' | tr '\n' ' ' | sed 's/ $//')"
 # the build step as root, after a build user that planted links: setpriv
 # runs only the build user's bash (as this user), and only with the options
-# that drop root (--reuid=1000 --regid=1000 --clear-groups), never `kill -9 -1`;
+# that drop root (--reuid=1000 --regid=1000 --clear-groups), never `kill -9 -- -1`;
 # every call is recorded in $D/setpriv.log (the build user's call comes with
 # the environment module-ci.sh cleared) and in SETPRIV_LOG. chown does nothing. Each scenario has its own repo, with SCRIPT as its module-ci.sh
 printf '#!/bin/sh\nALL_LOG=%s\n' "'$D/setpriv.log'" > "$D/bin/setpriv"
@@ -413,7 +413,7 @@ EOF
     rc=$?
     d="$B/repo/.ci-out/desc"
     if [ -L "$d" ]; then k="link"; elif [ -f "$d" ]; then k="file"; else k="none"; fi
-    echo "$mode setpriv: builds=$(grep -cxF -e "--reuid=1000 --regid=1000 --clear-groups bash $B/repo/.forgejo/module-ci.sh build-user $B/repo" "$D/setpriv.log") kills=$(grep -cx -e '--reuid=1000 --regid=1000 --clear-groups kill -9 -1' "$B/setpriv.log")"
+    echo "$mode setpriv: builds=$(grep -cxF -e "--reuid=1000 --regid=1000 --clear-groups bash $B/repo/.forgejo/module-ci.sh build-user $B/repo" "$D/setpriv.log") kills=$(grep -cx -e '--reuid=1000 --regid=1000 --clear-groups kill -9 -- -1' "$B/setpriv.log")"
     echo "$mode: rc=$rc secret=$(head -n1 "$B/secret" | tr -cd '[:print:]') victim=$(head -n1 "$B/victim" | tr -cd '[:print:]') desc=$k desc_secret=$(cat "$d" 2>/dev/null | grep -c secret-example) other=$(find "$B/other" -mindepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
 done
 
@@ -555,7 +555,7 @@ EOF
         GITHUB_ACTIONS=true FORGEJO_ACTIONS=true "${cf[@]}" SERVER_URL="$FORGE" REPOSITORY=o/r BASE_SHA="$(git -C "$B/repo" rev-parse HEAD)" \
         bash "$S" build "$B/repo" > "$B/log" 2>&1 )
     rc=$?
-    echo "$mode: rc=$rc mode_in_build=$(cat "$B/repo/.ci-out/mode" 2>/dev/null) refused=$(grep -c -e "changed the runner's file-command files" -e 'without GITHUB_ENV / GITHUB_PATH' -e 'in a folder only it can write' "$B/log") builds=$(grep -cxF -e "--reuid=1000 --regid=1000 --clear-groups bash $B/repo/.forgejo/module-ci.sh build-user $B/repo" "$D/setpriv.log") kills=$(grep -cx -e '--reuid=1000 --regid=1000 --clear-groups kill -9 -1' "$B/setpriv.log")"
+    echo "$mode: rc=$rc mode_in_build=$(cat "$B/repo/.ci-out/mode" 2>/dev/null) refused=$(grep -c -e "changed the runner's file-command files" -e 'without GITHUB_ENV / GITHUB_PATH' -e 'in a folder only it can write' "$B/log") builds=$(grep -cxF -e "--reuid=1000 --regid=1000 --clear-groups bash $B/repo/.forgejo/module-ci.sh build-user $B/repo" "$D/setpriv.log") kills=$(grep -cx -e '--reuid=1000 --regid=1000 --clear-groups kill -9 -- -1' "$B/setpriv.log")"
 done
 
 # up_moved_base: upstream moves between the build step's check and the release

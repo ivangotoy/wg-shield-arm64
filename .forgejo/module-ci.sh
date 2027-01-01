@@ -174,9 +174,12 @@ if [ "$MODE" = build ]; then
             bash "$WORK/.forgejo/module-ci.sh" build-user "$WORK"
     ) || build_rc=$?
     # nothing the build user started outlives the build, whether it failed or not
-    setpriv --reuid="$BUILD_UID" --regid="$BUILD_UID" --clear-groups kill -9 -1 2>/dev/null || true
+    # With the "--": the kill of procps-ng 4.0.4 (Ubuntu) refuses "-9 -1". A failure stops the step below
+    kill_rc=0
+    setpriv --reuid="$BUILD_UID" --regid="$BUILD_UID" --clear-groups kill -9 -- -1 || kill_rc=$?
     [ "$(cmd_state)" = "$CMD_STATE" ] || die "the build changed the runner's file-command files (GITHUB_ENV, GITHUB_PATH, ...): the release step must not run"
     [ "${build_rc:-0}" = 0 ] || die "build failed"
+    [ "$kill_rc" = 0 ] || die "cannot end the processes of the build user (exit $kill_rc): the next step would run beside them"
     out_dir
     [ -f "$OUT/module.zip" ] || die "build left no $OUT/module.zip"
     put_desc
