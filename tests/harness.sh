@@ -6158,8 +6158,9 @@ if want backup_folder; then
     ctl import wg-BF-1.conf >/dev/null
     # everything in the backup folder and where a link leads: type, name, a file's size
     bf_tree() { find "$WGS_BACKUP_ROOT" "$BF/target" \( -type f -printf '%y %P %s;\n' \) -o -printf '%y %P;\n' 2>/dev/null | LC_ALL=C sort | tr -d '\n'; }
-    # files with the key that are neither the tunnels nor their exports (a zip of the module is not compressed)
-    bf_keys() { grep -rlaF "$BFK" "$RUN" 2>/dev/null | grep -v -e "^$WGS_DATA/tunnels/" -e "^$WGS_DL/" | sed "s#^$RUN/##" | tr '\n' ' '; }
+    # files with the key that are neither the tunnels nor their exports (a zip of the module is not compressed),
+    # nor this file: earlier cases leave copies of it
+    bf_keys() { grep -rlaF --exclude=harness.sh "$BFK" "$RUN" 2>/dev/null | grep -v -e "^$WGS_DATA/tunnels/" -e "^$WGS_DL/" | sed "s#^$RUN/##" | tr '\n' ' '; }
     # bf_says OUTPUT WORD: ok=, an error that names the path, the word in it, "saved"
     bf_says() {
         e=$(printf '%s\n' "$1" | sed -n 's/^error=//p')
