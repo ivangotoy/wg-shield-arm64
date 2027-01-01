@@ -9,9 +9,21 @@
 # DisableCookies KeepaliveTimeout MaxHandshakeAttempts RejectAfterTime
 # RekeyAfterTime RekeyTimeout ([Interface]) and AdvancedSecurity ([Peer]).
 # Their values go to `awg setconf` unchanged - it checks them (formats differ
-# between AWG versions); only HeaderProtectionKey is checked here, as a key.
+# between AWG versions); only HeaderProtectionKey is checked here, as a key,
+# and at the import how long I1-I5 are together (tun_import_one).
 # One with nothing behind the "=" (amnezia-client writes those) is left out,
 # but not HeaderProtectionKey: refused, as the versions before do.
+
+# tun_quote TEXT [VALUE] -> _tq: TEXT in quotes for a T_ERR - not when the VALUE
+# it is from (default: TEXT) can hold a key that slid onto its line: "key" in
+# it, or 32 characters of a key in a row
+tun_quote() {
+    _tq='[A-Za-z0-9+/=]'; _tq=$_tq$_tq$_tq$_tq; _tq=$_tq$_tq$_tq$_tq; _tq=$_tq$_tq
+    case "${2:-$1}" in
+        *[Kk][Ee][Yy]*|*$_tq*) _tq="[not shown: the line may hold a key]" ;;
+        *) _tq="'$1'" ;;
+    esac
+}
 
 # tun_parse FILE -> T_* variables, T_ERR empty when usable, T_WARN notes
 tun_parse() {
@@ -80,7 +92,7 @@ tun_parse() {
     set +f
     case "$T_ADDR" in
         "") T_ERR="no IPv4 Address"; return 1 ;;
-        *[!0-9./]*) T_ERR="bad Address '$T_ADDR'"; return 1 ;;
+        *[!0-9./]*) tun_quote "$T_ADDR" "$_addr"; T_ERR="bad Address $_tq"; return 1 ;;
         */*) : ;;
         *) T_ADDR="$T_ADDR/32" ;;
     esac
@@ -89,31 +101,32 @@ tun_parse() {
     # refused, /010 is /8, MTU 01400 is 768. Taken as the decimal number
     case "$_pl" in 0?*) _pl=${_pl#"${_pl%%[!0]*}"}; _pl=${_pl:-0}; T_ADDR="${T_ADDR%%/*}/$_pl" ;; esac
     ipv4_ok "${T_ADDR%%/*}" && case "$_pl" in ""|*[!0-9]*) false ;; *) [ "${#_pl}" -le 2 ] && [ "$_pl" -le 32 ] ;; esac ||
-        { T_ERR="bad Address '$T_ADDR'"; return 1; }
+        { tun_quote "$T_ADDR" "$_addr"; T_ERR="bad Address $_tq"; return 1; }
     # Endpoint: IPv4 literal, an IPv6 literal in brackets, or a host name
     # (resolved when the tunnel loads, to an IPv4 address). T_EPIP of an IPv6
     # endpoint is the address as the kernel lists it (ipv6_canon): it is
     # compared with `ip -6 rule` output; wg gets the file's own line
     T_EPIP=""; T_EPHOST=""; T_PORT=${T_EP##*:}; _h=${T_EP%:*}
-    [ -n "$T_EP" ] && [ "$_h" != "$T_EP" ] || { T_ERR="Endpoint needs host:port (got '$T_EP')"; return 1; }
+    tun_quote "$T_EP"
+    [ -n "$T_EP" ] && [ "$_h" != "$T_EP" ] || { T_ERR="Endpoint needs host:port (got $_tq)"; return 1; }
     case "$T_PORT" in
-        ""|*[!0-9]*) T_ERR="Endpoint has no valid port (got '$T_EP')"; return 1 ;;
+        ""|*[!0-9]*) T_ERR="Endpoint has no valid port (got $_tq)"; return 1 ;;
         *) [ "${#T_PORT}" -le 5 ] && [ "$T_PORT" -ge 1 ] && [ "$T_PORT" -le 65535 ] ||
-               { T_ERR="Endpoint port must be 1-65535 (got '$T_EP')"; return 1; } ;;
+               { T_ERR="Endpoint port must be 1-65535 (got $_tq)"; return 1; } ;;
     esac
     case "$_h" in
         "") T_ERR="Endpoint has no host"; return 1 ;;
         "["*"]")
             _h=${_h#"["}; _h=${_h%"]"}
             T_EPIP=$(ipv6_canon "$_h") && [ -n "$T_EPIP" ] ||
-                { T_EPIP=""; T_ERR="Endpoint is not a usable IPv6 address (got '$T_EP')"; return 1; } ;;
+                { T_EPIP=""; T_ERR="Endpoint is not a usable IPv6 address (got $_tq)"; return 1; } ;;
         *[!0-9.]*)
             case "$_h" in
-                *[!A-Za-z0-9.-]*|.*|*.|*..*|-*) T_ERR="Endpoint must be an IPv4 address, an IPv6 address in brackets or a host name (got '$T_EP')"; return 1 ;;
+                *[!A-Za-z0-9.-]*|.*|*.|*..*|-*) T_ERR="Endpoint must be an IPv4 address, an IPv6 address in brackets or a host name (got $_tq)"; return 1 ;;
                 *.*) T_EPHOST=$_h ;;
-                *) T_ERR="Endpoint host name has no domain (got '$T_EP')"; return 1 ;;
+                *) T_ERR="Endpoint host name has no domain (got $_tq)"; return 1 ;;
             esac ;;
-        *) ipv4_ok "$_h" || { T_ERR="Endpoint is not a valid IPv4 address (got '$T_EP')"; return 1; }
+        *) ipv4_ok "$_h" || { T_ERR="Endpoint is not a valid IPv4 address (got $_tq)"; return 1; }
            T_EPIP=$_h ;;
     esac
     case ",$_aips," in *,0.0.0.0/0,*) : ;; *) T_ERR="AllowedIPs must include 0.0.0.0/0 (full tunnel)"; return 1 ;; esac
@@ -401,6 +414,23 @@ tun_import_one() {
     if ! tun_parse "$src"; then
         printf '%s\n' "skipped=$base reason=$T_ERR"    # not echo: mksh's echo reads the backslashes
         wlog WARN "import: $base skipped - $T_ERR"
+        return 1
+    fi
+    # awg writes I1 to I5 unchecked into a block of 4096 bytes, all else it puts
+    # there takes up to 520 (amneziawg-tools issue 69). Counted as awg stores them
+    # (config.c): the last one of a name, VT and FF are blanks too, an empty one
+    # is left out by tun_setconf. wc: the awk of Android counts characters
+    _ij=$(tr -d '\r' 2>/dev/null < "$src" | tr '\013\014' '  ' | awk '
+        /^[ \t]*;/ { next }
+        {
+            sub(/#.*/, ""); p = index($0, "="); k = tolower(substr($0, 1, p - 1)); v = substr($0, p + 1)
+            gsub(/[ \t]/, "", k); sub(/^[ \t]+/, "", v); sub(/[ \t]+$/, "", v)
+            if (k ~ /^i[1-5]$/ && v != "") i[k] = v
+        }
+        END { printf "%s%s%s%s%s", i["i1"], i["i2"], i["i3"], i["i4"], i["i5"] }' | wc -c)
+    if [ "$_ij" -gt 3500 ]; then
+        printf '%s\n' "skipped=$base reason=I1 to I5 have $_ij characters together, more than the 3500 that awg can take"
+        wlog WARN "import: $base skipped - I1 to I5 have $_ij characters together, more than the 3500 that awg can take"
         return 1
     fi
     case " $_ti_seen " in
