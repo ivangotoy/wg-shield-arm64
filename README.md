@@ -63,7 +63,7 @@ Android sees no VPN - no key icon, no `VpnService`, nothing an app can detect or
 ```
 app on the phone
       ↓
-routing rules 5000–5022  (before Android's own, which start at 10000)
+routing rules 5000–5023  (before Android's own, which start at 10000)
       ↓
 wgs0 - the kernel tunnel (WireGuard or         table 51820: default dev wgs0
        AmneziaWG), encrypted
@@ -82,6 +82,7 @@ your Wi-Fi or mobile network → VPN server → internet
 | 5020 | Everything not bound to one network → the tunnel |
 | 5021 | Everything bound to the current default network → the tunnel |
 | 5022 | Everything bound to another internet network (mobile data in the background, a Wi-Fi not yet in use) → the tunnel |
+| 5023 | While IPv6 goes through the tunnel: IPv6 that an app binds to a network's interface by name is blocked (the kernel would pass over the tunnel) |
 
 During a speed test two more rules exist for a few seconds per server: 4990 (the test interface's own packets to that server go out through your network - by address, like 5000: any app's connection to that address goes out the same way meanwhile) and 4991 (pings bound to the test interface use its table 51821). Both, the interface `wgt0` and the table are removed right after each server.
 

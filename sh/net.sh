@@ -1,6 +1,6 @@
 # WG Shield Arm64 - routing (plain Linux policy routing, invisible to Android)
 #
-# Our ip rules sit before netd's (prefs 5000-5022, netd starts at 10000):
+# Our ip rules sit before netd's (prefs 5000-5023, netd starts at 10000):
 #   5000  iif lo to <endpoint>/32          lookup <default net table>   tunnel's own UDP
 #         (an IPv6 endpoint: the same rule in the IPv6 rules, to <endpoint>/128)
 #   5001  iif lo to <resolver>/32 fwmark 0x0/0xffff uidrange 0-0 dport 53 lookup <default net table>
@@ -9,6 +9,7 @@
 #   5011  iif lo lookup <default>_local suppress_prefixlength 0          LAN (only while an Android VPN exists)
 #   5012  iif lo lookup <default table> suppress_prefixlength 0          LAN, gateway
 #   5013  iif lo fwmark <other>/0xffff lookup <its table> suppress_prefixlength 0   its LAN stays local
+#         (with 5023 also: oif <its interface> fwmark 0x0/0x10000, IPv6)
 #   5014  iif lo fwmark <net>/0xffff uidrange <uid>-<uid> lookup <its table>      Android's own check of it, login page
 #   5015  iif lo uidrange <Play services> to <address> lookup <default net table>  Google Pay's payment server (gpay_*)
 #         (IPv6 while the tunnel carries IPv6 and the network has none: unreachable - Play services takes IPv4)
@@ -17,6 +18,7 @@
 #   5020  iif lo fwmark 0x0/0x10000        lookup 51820                  all traffic not bound to a network
 #   5021  iif lo fwmark <netId>/0xffff     lookup 51820                  traffic bound to the default network
 #   5022  iif lo fwmark <other>/0xffff     lookup 51820                  traffic bound to another internet network
+#   5023  iif lo oif <interface> fwmark 0x0/0x10000 | <net>/0xffff  unreachable   IPv6 bound to the interface (bound_want)
 # IPv6: 5010-5014 the same, no 5016; 5020-5022 through the tunnel or unreachable (nothing may go around it).
 # Table 51820: default dev wgs0 + unreachable default metric 4096 (kill switch backstop).
 #
@@ -578,6 +580,36 @@ wifi_nets() {
     echo "$_wl"; unset _wl _we
 }
 
+# bound_rules NETID TABLE [lan] - IPv6 of a socket bound to the network's
+# interface (SO_BINDTODEVICE, IPV6_PKTINFO) goes nowhere (5023). For such a
+# socket the kernel skips every route of another interface in table 51820,
+# the unreachable one too (rt6_score_route), and would go on to netd's rule
+# 17000. lan (not the default network, that one has 5012): its LAN stays
+# reachable without a mark (5013). Interface not known (yet): by the mark alone.
+bound_rules() {
+    case "$2" in
+        *[!0-9]*) _bi=$2 ;;
+        *) _bi=$(awk -v n="$2" '$1 == n { print $2; exit }' "$RT_TABLES" 2>/dev/null) ;;
+    esac
+    if [ -n "$_bi" ]; then
+        # its table by number only, as in rules_want
+        case "$3:$2" in lan:*[!0-9]*) : ;; lan:*) echo "-6 rule add pref 5013 iif lo oif $_bi fwmark 0x0/0x10000 lookup $2 suppress_prefixlength 0" ;; esac
+        echo "-6 rule add pref 5023 iif lo oif $_bi fwmark 0x0/0x10000 unreachable"
+    fi
+    echo "-6 rule add pref 5023 iif lo${_bi:+ oif $_bi} fwmark $1/0xffff unreachable"
+    unset _bi
+}
+# bound_want - bound_rules of every captured network while IPv6 goes through
+# the tunnel (else 5020-5022 are unreachable themselves). Each line once: two
+# networks can be on one interface while netd replaces one
+bound_want() {
+    [ "$V6ON" = 1 ] || return 0
+    {
+        [ -z "$NID" ] || bound_rules "$NID" "$DEFN"
+        for _be in $EXTRA; do bound_rules "${_be%%:*}" "${_be#*:}" lan; done
+    } | awk '!s[$0]++'
+}
+
 # rules_want CAPTURE(0|1) - every rule we want, one per line, as arguments
 # for `ip` ("-4 rule add pref ..."). Uses DEF NID LOCALT T_EPIP V6ON EXTRA.
 #   For every captured network (the default one and EXTRA):
@@ -585,6 +617,7 @@ wifi_nets() {
 #     5014  Android's checks and the login page stay on it
 #     5016  Private DNS to a private address stays on it, Wi-Fi only (PRIVDOT)
 #     5021 / 5022  everything else bound to it -> tunnel
+#     5023  IPv6 bound to its interface -> blocked (bound_want)
 #   5015  Play services to Google's payment server (GPAY_W, gpay_rules)
 rules_want() {
     lt=$(local_table)
@@ -637,6 +670,7 @@ rules_want() {
             echo "-4 rule add pref 5016 iif lo fwmark ${_e%%:*}/0xffff uidrange $AID_DNS-$AID_DNS to $_r lookup ${_e#*:}"
         done
     done
+    bound_want
     [ -z "$GPAY_W" ] || printf '%s\n' "$GPAY_W"
     unset _e _n _t _u _r _ex
 }
@@ -674,10 +708,10 @@ ip_batch() {
 # new rules are added first (an existing one just answers "exists"), only
 # then the ones no longer wanted are deleted, then the wanted ones are added
 # once more (a delete takes every rule that has at least the selectors
-# given). $STATE/rules.want = what we put in last time, $STATE/rules.fast =
-# what fast_capture put in since.
+# given). $STATE/rules.want = what we put in last time, $STATE/rules.took =
+# what fast_capture put in before this pass began (fast_take). What it put in
+# since ($STATE/rules.fast) stays: the next pass judges it.
 rules_apply() {
-    rm -f "$STATE/rules.dirty"
     # rule 5001 exists only while resolve_host runs, under the lock we hold
     # (its own lookup removed it again): one here was left by a lookup whose
     # processes were killed, and nothing else ever removes it while a tunnel
@@ -685,18 +719,21 @@ rules_apply() {
     while "$IP" rule del pref 5001 2>/dev/null; do :; done
     _b="$STATE/rules.batch.$$"
     rules_want "$1" > "$_b.new"
-    [ -f "$STATE/rules.fast" ] && mv -f "$STATE/rules.fast" "$_b.fast"
-    cat "$STATE/rules.want" "$_b.fast" 2>/dev/null | sort -u > "$_b.old"
-    sort -u "$_b.new" > "$_b.sorted"
+    cat "$STATE/rules.want" "$STATE/rules.took" 2>/dev/null | sort -u > "$_b.old"
+    cat "$_b.new" "$STATE/rules.fast" 2>/dev/null | sort -u > "$_b.sorted"
     ip_batch "$_b.new"
     # old lines that are not wanted any more -> delete
     grep -vxF -f "$_b.sorted" "$_b.old" | sed 's/ rule add / rule del /' > "$_b.del"
     if [ -s "$_b.del" ]; then
         ip_batch "$_b.del"
-        ip_batch "$_b.new"
+        # (rules.fast read again: a line may have come while we deleted it)
+        cat "$_b.new" "$STATE/rules.fast" > "$_b.again" 2>/dev/null
+        ip_batch "$_b.again"
     fi
     mv -f "$_b.new" "$STATE/rules.want" || rm -f "$_b.new"
-    rm -f "$_b.fast" "$_b.old" "$_b.sorted" "$_b.del"
+    rm -f "$STATE/rules.took" "$_b.old" "$_b.sorted" "$_b.del" "$_b.again"
+    rm -f "$STATE/rules.dirty"
+    [ ! -f "$STATE/rules.fast" ] || : > "$STATE/rules.dirty"
     rules_check || {
         # an ip without -batch? one by one, then look again
         _oifs=$IFS; IFS='
@@ -711,13 +748,14 @@ rules_apply() {
 
 # rules_check [log] - as many of our rules in the kernel as we want? (IPv4
 # and IPv6 counted apart). With "log", a mismatch is written to the log with
-# both lists, once per set of rules.
+# both lists, once per set of rules. While something from fast_capture waits
+# the numbers say nothing: the next pass comes at once and compares.
 rules_check() {
     _w4=$(grep -c '^-4 ' "$STATE/rules.want" 2>/dev/null); _w6=$(grep -c '^-6 ' "$STATE/rules.want" 2>/dev/null)
     _h4=$("$IP" rule 2>/dev/null | grep -c '^50[0-9][0-9]:'); _h6=$("$IP" -6 rule 2>/dev/null | grep -c '^50[0-9][0-9]:')
     "$IP" -6 rule >/dev/null 2>&1 || _h6=$_w6   # no IPv6 at all
     _rc=0
-    if [ "$_h4" != "$_w4" ] || [ "$_h6" != "$_w6" ]; then
+    if { [ "$_h4" != "$_w4" ] || [ "$_h6" != "$_w6" ]; } && [ ! -f "$STATE/rules.fast" ]; then
         _rc=1
         _s=$(cksum < "$STATE/rules.want")
         if [ "$1" = log ] && [ "$_s" != "$(cat "$STATE/rules.bad" 2>/dev/null)" ]; then
@@ -727,6 +765,15 @@ rules_check() {
     fi
     unset _w4 _w6 _h4 _h6 _s
     return $_rc
+}
+
+# fast_take - a pass begins, it has not read the networks yet: what
+# fast_capture put in until now is this pass's to judge. A list that a killed
+# pass left goes to rules.want, so its rules are not forgotten.
+fast_take() {
+    [ -f "$STATE/rules.fast" ] || return 0
+    [ ! -f "$STATE/rules.took" ] || cat "$STATE/rules.took" >> "$STATE/rules.want"
+    mv -f "$STATE/rules.fast" "$STATE/rules.took"
 }
 
 # fast_capture LINE - called by the watchdog the moment netd adds a network
@@ -765,11 +812,14 @@ fast_capture() {
             done
         fi ;;
         esac
+        [ "$_v6" = unreachable ] || bound_rules "$_n" "$_t" lan
     } > "$_f"
+    # noted first: a pass at work sees whose rules these are. Noted again when
+    # a pass took the list before all of them were in
+    cat "$_f" >> "$STATE/rules.fast"; : > "$STATE/rules.dirty"
     ip_batch "$_f"
-    cat "$_f" >> "$STATE/rules.fast"
+    [ -f "$STATE/rules.fast" ] || { cat "$_f" > "$STATE/rules.fast"; : > "$STATE/rules.dirty"; }
     rm -f "$_f"
-    : > "$STATE/rules.dirty"
     unset _k _m _t _n _v6 _u _r _f
 }
 
@@ -777,11 +827,12 @@ fast_capture() {
 # someone else. Tables by number: `ip` prints a table's name only while it is
 # in rt_tables, and netd drops an interface's name as its network goes - the
 # same rule then read "lookup 1028" instead of "lookup wlan0" and was
-# reported as changed by someone else.
+# reported as changed by someone else. The same for "[detached]", which ip
+# adds to a rule by interface name when the interface goes.
 rules_sig() {
     { "$IP" rule 2>/dev/null; "$IP" -6 rule 2>/dev/null; } | grep -E '^50[0-9][0-9]:' | awk -v rt="$RT_TABLES" '
         BEGIN { while ((getline l < rt) > 0) { split(l, f, /[ \t]+/); if (f[1] ~ /^[0-9]+$/ && f[2] != "") n[f[2]] = f[1] } }
-        { for (i = 1; i < NF; i++) if ($i == "lookup" && ($(i + 1) in n)) $(i + 1) = n[$(i + 1)]; $1 = $1; print }'
+        { sub(/\[detached\]/, ""); for (i = 1; i < NF; i++) if ($i == "lookup" && ($(i + 1) in n)) $(i + 1) = n[$(i + 1)]; $1 = $1; print }'
     "$IP" route show table "$TABLE" 2>/dev/null
     "$IP" -6 route show table "$TABLE" 2>/dev/null
 }
@@ -1324,7 +1375,7 @@ teardown() {
     "$IP" -6 route flush table "$TABLE" 2>/dev/null
     "$IP" link del "$IFACE" 2>/dev/null
     rm -f "$STATE/dns.bad" "$STATE/dns6.bad" "$STATE/dns6b.bad" "$STATE/resolve.bad"
-    rm -f "$STATE/loaded" "$STATE/tunnel.info" "$STATE/rules.key" "$STATE/rules.sig" "$STATE/up_since" "$STATE/resolved_at" "$STATE/iftype" "$STATE/last_nets" "$STATE/rules.want" "$STATE/rules.bad" "$STATE/rules.fast" "$STATE/rules.dirty" "$STATE/dead_at" "$STATE/live_probe_at" "$STATE/alive_at" "$STATE/live_paused" "$STATE/dns_srv" "$STATE/dns_fo_fail" "$STATE/suspended" "$STATE/resumed_at"
+    rm -f "$STATE/loaded" "$STATE/tunnel.info" "$STATE/rules.key" "$STATE/rules.sig" "$STATE/up_since" "$STATE/resolved_at" "$STATE/iftype" "$STATE/last_nets" "$STATE/rules.want" "$STATE/rules.bad" "$STATE/rules.fast" "$STATE/rules.took" "$STATE/rules.dirty" "$STATE/dead_at" "$STATE/live_probe_at" "$STATE/alive_at" "$STATE/live_paused" "$STATE/dns_srv" "$STATE/dns_fo_fail" "$STATE/suspended" "$STATE/resumed_at"
 }
 
 # error_blocks - state error, and the user wants the kill switch to hold
@@ -1371,7 +1422,7 @@ error_block() {
 # Returns 2 at shutdown.
 rules_sync() {
     gpay_rules "$1"
-    key="$DEFN|$NID|$LOCALTN|$T_EPIP|$1|$(local_table)|$V6ON|$EXTRA|$(exempt_uids | tr -s ' ' ',')|$(printf '%s\n' "$GPAY_W" | cksum | cut -d' ' -f1)|$(wifi_nets)"
+    key="$DEFN|$NID|$LOCALTN|$T_EPIP|$1|$(local_table)|$V6ON|$EXTRA|$(exempt_uids | tr -s ' ' ',')|$(printf '%s\n' "$GPAY_W" | cksum | cut -d' ' -f1)|$(wifi_nets)|$(bound_want | cksum | cut -d' ' -f1)"
     oldkey=$(cat "$STATE/rules.key" 2>/dev/null)
     sig=$(rules_sig | cksum)
     if [ "$key" != "$oldkey" ] || [ "$sig" != "$(cat "$STATE/rules.sig" 2>/dev/null)" ] || [ -f "$STATE/rules.dirty" ]; then
@@ -1558,6 +1609,7 @@ pause_left() {  # seconds left, 0 = not paused
 wgs_tick() {
     settings_load
     test_stale
+    fast_take
     detect_net
     prev=$(cat "$STATE/last_state" 2>/dev/null)
     ST_TUNNEL=$S_ACTIVE; ST_ENDPOINT=""; ST_HSAGE="-"; ST_DEF=$DEF; ST_ANDVPN=$ANDVPN
