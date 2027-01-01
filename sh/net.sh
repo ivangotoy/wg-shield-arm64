@@ -1445,8 +1445,8 @@ tunnel_ensure() {
             "$tool" setconf "$IFACE" "$sc" 2>"$STATE/wg.err"; rc=$?
             rm -f "$sc"
             if [ "$rc" != 0 ]; then
-                # wg/awg quote the offending line between ` and ' - that can be a key: cut it
-                e=$(sed "s/\`[^']*'/\`…'/g" "$STATE/wg.err" 2>/dev/null | tr '\n' ' ')
+                # wg/awg quote the offending line between ` and ' - that can hold a key, and a ': cut to the end
+                e=$(LC_ALL=C sed "s/\`.*/\`…'/" "$STATE/wg.err" 2>/dev/null | tr '\n' ' ')
                 wlog ERROR "$tn setconf ($name): ${e:-no message}"
                 rm -f "$STATE/wg.err"
                 ERR="${tn}_setconf_failed"; return 1

@@ -1112,7 +1112,7 @@ async function loadBackup() {
   if (BK.exists) {
     const when = num(r.created) ? new Date(num(r.created) * 1000).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : '?';
     const nf = num(r.favorites);
-    $('bk-body').innerHTML = `<div class="row"><div class="rn"><b>${BK.n} ${BK.n === 1 ? 'tunnel' : 'tunnels'}</b><span>saved ${esc(when)}${nf ? ' · ' + nf + (nf === 1 ? ' favorite' : ' favorites') : ''}${num(r.size) ? ' · ' + fmtBytes(r.size) : ''}</span></div></div>`;
+    $('bk-body').innerHTML = `<div class="row"><div class="rn"><b>${BK.n} ${BK.n === 1 ? 'tunnel' : 'tunnels'}</b><span>saved ${esc(when)}${nf ? ' · ' + nf + (nf === 1 ? ' favorite' : ' favorites') : ''}${num(r.size) ? ' · ' + fmtBytes(r.size) : ''}</span>${r.changed === '1' ? '<span style="color:var(--amber)">the backup file was changed since it was saved here</span>' : ''}</div></div>`;
     $('bk-note').textContent = 'saved';
   } else {
     $('bk-body').innerHTML = '<div class="empty">No backup yet.</div>';

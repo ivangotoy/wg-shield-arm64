@@ -16,6 +16,7 @@ MODDIR="${WGS_MODDIR:-/data/adb/modules/wg-shield}"
 #     speedtest       last speed test result per server address
 #     trusted_wifi    Wi-Fi names the tunnel stays off on (ctl.sh trust), a
 #                     line per name: "<hex of its bytes> <name, newlines as spaces>"
+#     backup.sha256   SHA-256 of the backup zip as it was saved here
 #     logs/           wg-shield.log (+ .1)
 #     state/          runtime, cleared at boot except caches; state/status = contract for
 #                     the sibling modules
@@ -35,6 +36,8 @@ _hex() { od -An -v -tx1 | tr -d ' \n'; }
 BACKUP_ROOT="${WGS_BACKUP_ROOT:-/storage/emulated/0/wg-shield}"
 [ -n "$WGS_BACKUP_ROOT" ] || [ -d /storage/emulated/0 ] || BACKUP_ROOT=/sdcard/wg-shield
 BKZIP="$BACKUP_ROOT/wg-shield-backup.zip"
+# shellcheck disable=SC2034 # used by sh/tunnels.sh (bk_*) and ctl.sh (delbackup)
+BKSUM="$DATA/backup.sha256"
 LOGDIR="$DATA/logs"
 LOG="$LOGDIR/wg-shield.log"
 LOG_MAX=262144

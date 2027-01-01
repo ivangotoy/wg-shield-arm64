@@ -113,7 +113,7 @@ test_tunnel() {
         tun_setconf "$(tun_file "$1")" "$_ssc" "$_sep"
         "$_stool" setconf "$TEST_IF" "$_ssc" 2>"$STATE/testconf.err.$$"; _src=$?
         if [ "$_src" != 0 ]; then
-            _se=$(sed "s/\`[^']*'/\`…'/g" "$STATE/testconf.err.$$" 2>/dev/null | tr '\n' ' ')
+            _se=$(LC_ALL=C sed "s/\`.*/\`…'/" "$STATE/testconf.err.$$" 2>/dev/null | tr '\n' ' ')
             wlog WARN "speed test: ${_stool##*/} setconf ($1): ${_se:-no message}"
             test_cleanup; return
         fi

@@ -305,8 +305,14 @@ zip_store() {
     rm -f "$_zl"
 }
 
-bk_fix() {  # leftovers: an interrupted backup (the .list: older versions), the folder of 2.6-test1
-    rm -f "$BACKUP_ROOT/.wg-shield-backup.zip.tmp" "$BACKUP_ROOT/.wg-shield-backup.zip.tmp.list" 2>/dev/null
+bk_fix() {  # leftovers: an interrupted backup (the .list: older versions; in $BKZIP: moved into a folder of that name), the folder of 2.6-test1
+    rm -f "$BACKUP_ROOT/.wg-shield-backup.zip.tmp" "$BACKUP_ROOT/.wg-shield-backup.zip.tmp.list" "$BKZIP/.wg-shield-backup.zip.tmp" 2>/dev/null
+}
+bk_sum() { sha256sum 2>/dev/null < "$1" | cut -d' ' -f1; }
+# the zip is not the one saved here (apps can change it); no or no whole hash: not known, so no
+bk_changed() {
+    _ch=$(cat "$BKSUM" 2>/dev/null); _cn=$(bk_sum "$BKZIP")
+    [ "${#_ch}" = 64 ] && [ "${#_cn}" = 64 ] && [ "$_ch" != "$_cn" ]
 }
 bk_count() { if [ -f "$BKZIP" ]; then _bk_unzip -l "$BKZIP" 2>/dev/null | grep -cE '\.conf$'; else echo 0; fi; }
 # when the backup was made (epoch): backup-info.txt's created_epoch, digits
@@ -350,14 +356,20 @@ bk_make() {
     if ! zip_store "$_bt" "$_bs" $_bl backup-info.txt; then
         rm -rf "$_bs"; bk_fix; echo "error=cannot write $BACKUP_ROOT (storage full?)"; return 1
     fi
-    # check: unpack the new zip and compare every file
+    # check: unpack the new zip and compare every file (a copy no app can
+    # change meanwhile: the hash kept is that of the zip that was checked)
     _bv="$STATE/bkv.$$"; rm -rf "$_bv"; mkdir -p "$_bv"; chmod 700 "$_bv"
     _bok=1
-    _bk_unzip -o -q "$_bt" -d "$_bv" >/dev/null 2>&1 || _bok=0
+    cp -f "$_bt" "$_bs/zip" 2>/dev/null; _bh=$(bk_sum "$_bs/zip")
+    _bk_unzip -o -q "$_bs/zip" -d "$_bv" >/dev/null 2>&1 || _bok=0
     for _bf in $_bl backup-info.txt; do cmp -s "$_bs/$_bf" "$_bv/$_bf" || { _bok=0; break; }; done
     rm -rf "$_bs" "$_bv"
     [ "$_bok" = 1 ] || { bk_fix; echo "error=the new backup did not check out - the old one is kept"; return 1; }
-    mv -f "$_bt" "$BKZIP" || { bk_fix; echo "error=cannot replace the old backup"; return 1; }
+    if [ -e "$BKZIP" ] && [ ! -f "$BKZIP" ]; then   # mv would put the zip into a folder
+        bk_fix; echo "error=$BKZIP is a folder or no regular file - move or delete it first"; return 1
+    fi
+    mv -f "$_bt" "$BKZIP" && [ -f "$BKZIP" ] || { bk_fix; echo "error=cannot replace the old backup"; return 1; }
+    rm -rf "$BKSUM"; printf '%s\n' "$_bh" 2>/dev/null > "$BKSUM"
     rm -rf "$BACKUP_ROOT/backup"   # the folder of 2.6-test1
     echo "backed_up=$_bn"
 }
@@ -370,6 +382,10 @@ bk_restore() {
     mkdir -p "$TUNDIR"; chmod 700 "$DATA" "$TUNDIR"
     _br="$STATE/restore.$$"; rm -rf "$_br"; mkdir -p "$_br"; chmod 700 "$_br"
     _bk_unzip -o -q "$BKZIP" -d "$_br" >/dev/null 2>&1
+    if bk_changed; then
+        echo "note=the backup file was changed since it was saved here"
+        wlog WARN "restore: the backup file was changed since it was saved here"
+    fi
     _br_ok=0; _br_bad=0; _br_names=""; _ti_seen=""
     # one file per line: names with spaces stay whole, nothing is globbed;
     # a path with a line break is left out (see tun_import)

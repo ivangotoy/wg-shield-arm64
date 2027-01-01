@@ -375,6 +375,7 @@ case "$cmd" in
         if [ "$n" -gt 0 ]; then
             echo "exists=1"; echo "tunnels=$n"; echo "created=$(bk_created)"; echo "favorites=$(bk_favs)"
             echo "size=$(stat -c %s "$BKZIP" 2>/dev/null)"
+            if bk_changed; then echo "changed=1"; fi
         else
             echo "exists=0"
         fi
@@ -385,7 +386,7 @@ case "$cmd" in
         bk_fix
         [ -f "$BKZIP" ] || fail "no backup"
         rm -f "$BKZIP" || fail "cannot delete $BKZIP"
-        rm -rf "$BACKUP_ROOT/backup"
+        rm -rf "$BKSUM" "$BACKUP_ROOT/backup"
         rmdir "$BACKUP_ROOT" 2>/dev/null
         lock_release
         wlog INFO "ctl: backup deleted"
