@@ -6494,6 +6494,329 @@ EOF
     ctl down >/dev/null; rm -rf "$BC" "$WGS_BACKUP_ROOT" "$WGS_DL"/wg-BC-*.conf
 fi
 
+if want v6_bound; then
+    echo "v6_bound: IPv6 of a socket bound to an interface by name does not go around a tunnel that carries IPv6; all else goes where it went"
+    reset_state; rm -rf "$WGS_IPT_DIR"
+    export WGS_IP="$FAKES/ipn"                       # netd's tables by name, as on the phone
+    echo 0 > "$WGS_PROC6/all/disable_ipv6"; mkdir -p "$WGS_PROC6/wgs0"; echo 0 > "$WGS_PROC6/wgs0/disable_ipv6"
+    cp "$RUN/networks" "$RUN/vb.networks"; cp "$WGS_RT_TABLES" "$RUN/vb.rt"
+    VBLOG="$WGS_DATA/logs/wg-shield.log"; X=2001:db8:ffff::7
+    # vb_net IFACE N TABLE: an interface with the prefix 2001:db8:N::/64 and netd's routes for it; netd's rule for
+    # sockets bound to it (17000, RouteController.cpp RULE_PRIORITY_OUTPUT_INTERFACE)
+    vb_net() {
+        ip link show "$1" >/dev/null 2>&1 || { ip link add "$1" type veth peer name "$1p"; ip link set "$1p" up; ip link set "$1" up; }
+        ip -6 addr add "2001:db8:$2::50/64" dev "$1" nodad
+        ip -6 route add "2001:db8:$2::/64" dev "$1" table "$3"; ip -6 route add fe80::/64 dev "$1" table "$3"
+        ip -6 route add default via "2001:db8:$2::1" dev "$1" table "$3"
+        ip -6 rule add pref 17000 iif lo oif "$1" lookup "$3"
+    }
+    vb_mark() { ip "$1" rule "$2" pref 16000 fwmark "$3" iif lo lookup "$4"; }      # vb_mark -4|-6 add|del MARK/MASK TABLE
+    # Wi-Fi (100, the default one), mobile data (101), the operator's networks on interfaces of their own: IMS (102,
+    # permission SYSTEM) and MMS (104), and a hotspot on ap0
+    vb_net wlan0 1 1028; vb_net rmnet0 2 1029; vb_net rmnet1 3 1030; vb_net rmnet2 4 1031; vb_net ap0 9 97
+    ip -6 route del default table 97
+    printf '%s\n' "1029 rmnet0" "1030 rmnet1" "1031 rmnet2" >> "$WGS_RT_TABLES"
+    printf '%s\n' "101 INTERNET&NOT_RESTRICTED&TRUSTED&VALIDATED" "102 IMS&INTERNET&NOT_RESTRICTED" "104 MMS&NOT_RESTRICTED&TRUSTED" >> "$RUN/networks"
+    vb_mark -6 add 0x10064/0x1ffff 1028
+    for f in -4 -6; do vb_mark $f add 0x10065/0x1ffff 1029; vb_mark $f add 0xd0066/0xdffff 1030; vb_mark $f add 0x10068/0x1ffff 1031; done
+    ip -6 rule add pref 21000 iif ap0 lookup 1028            # tethering
+    ip -6 rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1028
+    ip -6 rule add pref 32000 unreachable
+    # vb WHAT...: the way of IPv6, "ip route get" words; with "oif NAME" the kernel looks it up as for a socket bound
+    # to NAME (ip6_route_output_flags: RT6_LOOKUP_F_IFACE)
+    vb() { r=$(ip -6 route get "$@" 2>&1 | head -n 1); case "$r" in *" dev "*) r=${r#* dev }; echo "${r%% *}" ;; *) echo blocked ;; esac; }
+    # vb_bound IFACE NETID: to the internet, bound to IFACE: no mark, netd's mark of an ordinary socket, the network picked
+    vb_bound() { echo "$(vb $X oif "$1") $(vb $X oif "$1" mark "$2") $(vb $X oif "$1" mark "0x100${2#0x}")"; }
+    vb_n() { ip -6 rule | grep -c '^5023:'; }
+    vb_ours() { { ip rule; ip -6 rule; } | grep -c '^50[0-9][0-9]:'; }
+    # rules check warnings, and how the kernel's rules differ from the wanted ones (rules_lack: without --map-auto only)
+    vb_warns() { if [ "${WGS_UIDS:-}" = 1 ]; then echo "$(grep -c ' rules check: ' "$VBLOG") "; else echo "$(rules_warns) $(rules_lack)"; fi; }
+    vb_fast() { $TSH -c '. "$WGS_MODDIR/sh/common.sh"; . "$WGS_MODDIR/sh/tunnels.sh"; . "$WGS_MODDIR/sh/net.sh"; fast_capture "$1"' fc "16000:	from all fwmark $1/0x1ffff iif lo lookup $2"; }
+    # the sentences that say "as today", in one line each
+    vb_lan() { echo "$(vb 2001:db8:1::77) $(vb 2001:db8:1::77 oif wlan0) $(vb 2001:db8:1::77 oif wlan0 mark 0x10064) $(vb fe80::77 oif wlan0) $(vb fe80::77 oif wlan0 mark 0x10064) $(vb ff02::fb oif wlan0) $(vb ff02::1:2 oif wlan0) $(vb ff02::1:2 oif rmnet0) $(vb 2001:db8:2::77 oif rmnet0 mark 0x10065)"; }
+    vb_lan0="wlan0 wlan0 wlan0 wlan0 wlan0 wlan0 wlan0 rmnet0 rmnet0"
+    vb_ops() { echo "$(vb $X mark 0xd0066) $(vb $X oif rmnet1) $(vb $X oif rmnet1 mark 0xd0066) $(vb $X mark 0x10068) $(vb $X oif rmnet2) $(vb $X oif rmnet2 mark 0x10068)"; }
+    vb_ops0="rmnet1 rmnet1 rmnet1 rmnet2 rmnet2 rmnet2"
+    vb_free() { echo "$(vb $X) $(vb $X mark 0x64) $(vb $X mark 0x10064) $(vb $X mark 0x10065)"; }
+
+    for n in 1 2 3; do
+        conf "$WGS_DL/wg-VB-$n.conf" "203.0.113.$((n + 220)):51820"
+        [ "$n" = 3 ] || sed -i 's#^Address = .*#Address = 10.2.0.2/32, fd00:2::2/128#; s#^AllowedIPs = .*#AllowedIPs = 0.0.0.0/0, ::/0#' "$WGS_DL/wg-VB-$n.conf"
+        [ "$n" != 2 ] || sed -i 's#^Endpoint = .*#Endpoint = [2001:db8:e::1]:51820#' "$WGS_DL/wg-VB-2.conf"
+        ctl import "wg-VB-$n.conf" >/dev/null
+    done
+    ctl set gpay 0 >/dev/null; ctl set checks off >/dev/null
+    date +%s > "$STATE/fake_hs"; ctl up wg-VB-1 >/dev/null
+    check "up, IPv6 through the tunnel, Wi-Fi the default network, mobile data captured, IMS and MMS outside" "up tunnel wlan0/default,rmnet0/tunnel,rmnet1/outside,rmnet2/outside" "$(st state) $(st ipv6) $(st nets)"
+    check "a socket that is not bound (root's too), also with a network picked: into the tunnel" "wgs0 wgs0 wgs0 wgs0" "$(vb_free)"
+    check "bound to the default network's interface (no mark, its mark, the network picked): blocked" "blocked blocked blocked" "$(vb_bound wlan0 0x64)"
+    check "bound to the interface of mobile data kept up next to it: blocked" "blocked blocked blocked" "$(vb_bound rmnet0 0x65)"
+    if command -v python3 >/dev/null; then
+        # real sockets with netd's mark of an ordinary app socket; what comes out is read at the Wi-Fi's other end,
+        # up to a last packet to ff02::1 that is always sent
+        cat > "$RUN/vb.py" <<'EOF'
+import socket
+r = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x86dd)); r.bind(("wlan0p", 0)); r.settimeout(10)
+i = socket.if_nametoindex("wlan0"); info = [(41, 50, bytes(16) + i.to_bytes(4, __import__("sys").byteorder))]
+def send(text, to, bind=False, anc=[]):
+    s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM); s.setsockopt(socket.SOL_SOCKET, 36, 0x64)
+    if bind: s.setsockopt(socket.SOL_SOCKET, 25, b"wlan0\0")
+    try: s.sendmsg([text], anc, 0, to)
+    except OSError: pass
+to = ("2001:db8:ffff::7", 4433)
+send(b"made-up plain", to); send(b"made-up device", to, bind=True); send(b"made-up pktinfo", to, anc=info)
+send(b"made-up last", ("ff02::1", 4433, 0, i), bind=True)
+seen = []
+try:
+    while "last" not in seen:
+        p = r.recv(2000)
+        seen += [w for w in ("plain", "device", "pktinfo", "last") if b"made-up " + w.encode() in p]
+except socket.timeout: seen.append("timeout")
+print(" ".join(seen))
+EOF
+        ip -6 neigh replace 2001:db8:1::1 lladdr 02:00:00:00:00:01 dev wlan0 nud permanent
+        check "real sockets, what leaves on the Wi-Fi: not the plain one, not SO_BINDTODEVICE, not IPV6_PKTINFO" "last" "$(python3 -I "$RUN/vb.py" 2>&1 | tail -n 1)"
+    else
+        echo "  skip real sockets (no python3)"
+    fi
+    check "LAN, link-local, multicast and DHCPv6 stay on the network" "$vb_lan0" "$(vb_lan)"
+    check "hotspot: a guest's packets go on as netd sends them, the phone reaches its guests" "wlan0 ap0 ap0" "$(vb $X from 2001:db8:9::5 iif ap0) $(vb 2001:db8:9::5) $(vb 2001:db8:9::5 oif ap0 mark 0x10063)"
+    check "a ping bound to wgs0 goes through the tunnel" wgs0 "$(vb $X oif wgs0)"
+    check "IMS and MMS stay outside, also a daemon bound to their interface without a mark" "$vb_ops0" "$(vb_ops)"
+    check "the tunnel's own packets go to its server on the network" wlan0 "$(ip route get 203.0.113.221 | sed -n 's/.* dev \([^ ]*\).*/\1/p')"
+    w0=$(grep -c WARN "$VBLOG"); ctl status >/dev/null; ctl status >/dev/null
+    check "the next ticks repair nothing, no rules check warning, the kernel has the wanted rules" "$w0 0 " "$(grep -c WARN "$VBLOG") $(vb_warns)"
+    while ip -6 rule del pref 5023 2>/dev/null; do :; done; ctl status >/dev/null
+    check "someone else removes these rules: blocked again after the next tick" "blocked blocked blocked" "$(vb_bound wlan0 0x64)"
+
+    # a second Wi-Fi comes (105), captured by the network watch before any pass
+    vb_net wlan1 5 1032; echo "1032 wlan1" >> "$WGS_RT_TABLES"; echo "105 INTERNET&NOT_RESTRICTED&TRUSTED" >> "$RUN/networks"
+    for f in -4 -6; do vb_mark $f add 0x10069/0x1ffff 1032; done
+    vb_fast 0x10069 wlan1
+    check "a new network, before any pass: bound to its interface: blocked" "blocked blocked blocked" "$(vb_bound wlan1 0x69)"
+    # one more (106), its interface name not in rt_tables yet (netd adds it a moment later)
+    vb_net rmnet3 6 1033; echo "106 INTERNET&NOT_RESTRICTED&TRUSTED" >> "$RUN/networks"
+    for f in -4 -6; do vb_mark $f add 0x1006a/0x1ffff 1033; done
+    vb_fast 0x1006a 1033; b="$(vb $X oif rmnet3 mark 0x6a) $(vb $X oif rmnet3 mark 0x1006a)"; o="$(vb_ops) $(vb_lan) $(vb_free)"
+    ctl status >/dev/null
+    check "a new network whose name is not known, before any pass and after it: blocked by its mark" "blocked blocked|blocked blocked" "$b|$(vb $X oif rmnet3 mark 0x6a) $(vb $X oif rmnet3 mark 0x1006a)"
+    check "the same: IMS and MMS daemons, the LAN and sockets that are not bound as ever" "$vb_ops0 $vb_lan0 wgs0 wgs0 wgs0 wgs0|$vb_ops0 $vb_lan0 wgs0 wgs0 wgs0 wgs0" "$o|$(vb_ops) $(vb_lan) $(vb_free)"
+    echo "1033 rmnet3" >> "$WGS_RT_TABLES"; ctl status >/dev/null
+    check "its name known: without a mark blocked too at the next tick; the second Wi-Fi still is" "blocked blocked blocked|blocked blocked blocked" "$(vb_bound rmnet3 0x6a)|$(vb_bound wlan1 0x69)"
+    # both go, one of them with its interface
+    for f in -4 -6; do vb_mark $f del 0x10069/0x1ffff 1032; vb_mark $f del 0x1006a/0x1ffff 1033; done
+    ip link del wlan1; sed -i '/^103[23] /d' "$WGS_RT_TABLES"; sed -i '/^10[56] /d' "$RUN/networks"; ctl status >/dev/null
+    check "networks that have gone leave no rule" 0 "$({ ip rule; ip -6 rule; } | grep '^50' | grep -cE 'fwmark 0x6[9a]/|oif (wlan1|rmnet3)')"
+    # the MMS network as the network watch sees it: captured until the next pass
+    vb_fast 0x10068 rmnet2; ctl status >/dev/null
+    check "an MMS network captured at once is let out by the next pass, for a daemon without a mark as well" "$vb_ops0 0" "$(vb_ops) $({ ip rule; ip -6 rule; } | grep '^50' | grep -cE 'fwmark 0x68/|oif rmnet2')"
+    check "networks came and went: no rules check warning, the kernel has the wanted rules" "0 " "$(vb_warns)"
+
+    # no default network; a server with an IPv6 address
+    ip rule del pref 31000; ctl status >/dev/null
+    check "no default network: bound to the Wi-Fi's or mobile data's interface: blocked" "blocked blocked blocked blocked blocked blocked" "$(vb_bound wlan0 0x64) $(vb_bound rmnet0 0x65)"
+    ip rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1028
+    ctl up wg-VB-2 >/dev/null
+    check "a server with an IPv6 address: the tunnel's own packets reach it, the rest as before" "up tunnel wlan0 wgs0 wgs0 wgs0 wgs0" "$(st state) $(st ipv6) $(vb 2001:db8:e::1) $(vb_free)"
+
+    # no handshake, kill switch on / off
+    echo $(( $(date +%s) - 300 )) > "$STATE/fake_hs"; ctl status >/dev/null
+    check "the tunnel does not answer, kill switch on: blocked" "handshaking blocked blocked blocked" "$(st state) $(vb_bound wlan0 0x64)"
+    ctl set killswitch 0 >/dev/null; ctl status >/dev/null
+    check "the tunnel does not answer, kill switch off: direct, no rule 5023" "wlan0 wlan0 wlan0 0" "$(vb_bound wlan0 0x64) $(vb_n)"
+    date +%s > "$STATE/fake_hs"; ctl status >/dev/null; ctl set killswitch 1 >/dev/null; ctl status >/dev/null
+    b="$(st state) $(vb_free)"; ctl pause 5 >/dev/null
+    check "up again, then paused: direct, nothing of ours left" "up wgs0 wgs0 wgs0 wgs0|paused wlan0 wlan0 wlan0 0 0" "$b|$(st state) $(vb_bound wlan0 0x64) $(vb_n) $(vb_ours)"
+    ctl resume >/dev/null; b="$(st state)"
+    printf '%s\n' "==== ClientModeManager instance: ConcreteClientModeManager{id=7 iface=wlan0 role=ROLE_CLIENT_PRIMARY} ====" 'Wifi is connected to "Home Net"' 'WifiInfo: SSID: "Home Net"' > "$RUN/wifi_status"
+    ctl trust add 'Home Net' >/dev/null
+    check "on a trusted Wi-Fi: direct, nothing of ours left" "up|trusted_wifi wlan0 wlan0 wlan0 0 0" "$b|$(st reason) $(vb_bound wlan0 0x64) $(vb_n) $(vb_ours)"
+    ctl trust del 'Home Net' >/dev/null; rm -f "$RUN/wifi_status"; ctl status >/dev/null
+    b="$(st state) $(st ipv6)"; ctl up wg-VB-3 >/dev/null
+    vb_fast 0x10069 1032                                    # a network that netd takes back at once
+    check "switched to an IPv4-only tunnel: no rule 5023, also none for a new network, IPv6 blocked as ever" "up tunnel|up blocked 0 blocked blocked blocked blocked" "$b|$(st state) $(st ipv6) $(vb_n) $(vb_bound wlan0 0x64) $(vb $X)"
+    ctl status >/dev/null
+    check "after all this: no rules check warning, the kernel has the wanted rules" "0 " "$(vb_warns)"
+    # uid 0 stands for Android's check and the login page: a namespace without --map-auto knows no other uid
+    ctl up wg-VB-1 >/dev/null; echo 0 > "$STATE/exempt_uids"; ctl status >/dev/null
+    check "Android's check and the login page, bound to the interface too: out on the network they are for" "wlan0 wlan0 rmnet0 rmnet0" "$(vb $X mark 0x10064) $(vb $X mark 0x10064 oif wlan0) $(vb $X mark 0x10065) $(vb $X mark 0x10065 oif rmnet0)"
+    b="$(st state) $(st ipv6)"; ctl down >/dev/null
+    check "off: direct, nothing of ours left" "up tunnel|off wlan0 wlan0 wlan0 0 0" "$b|$(st state) $(vb_bound wlan0 0x64) $(vb_n) $(vb_ours)"
+
+    # the fake network as it was
+    for f in -4 -6; do vb_mark $f del 0x10065/0x1ffff 1029; vb_mark $f del 0xd0066/0xdffff 1030; vb_mark $f del 0x10068/0x1ffff 1031; done
+    vb_mark -6 del 0x10064/0x1ffff 1028; while ip -6 rule del pref 17000 2>/dev/null; do :; done
+    for p in 21000 31000 32000; do ip -6 rule del pref $p; done
+    for i in rmnet0 rmnet1 rmnet2 rmnet3 ap0; do ip link del $i; done
+    ip -6 neigh del 2001:db8:1::1 dev wlan0 2>/dev/null
+    ip -6 route flush table 1028; ip -6 addr del 2001:db8:1::50/64 dev wlan0
+    cp "$RUN/vb.networks" "$RUN/networks"; cp "$RUN/vb.rt" "$WGS_RT_TABLES"
+    echo 1 > "$WGS_PROC6/all/disable_ipv6"; export WGS_IP="$REALIP"
+    rm -f "$RUN"/vb.* "$WGS_DL"/wg-VB-*.conf
+fi
+
+if want capture_race; then
+    echo "capture_race: a pass that read the networks before a new one came up leaves alone what the network watch put in for it"
+    reset_state
+    CR="$RUN/cr"; rm -rf "$CR"; mkdir -p "$CR/wg-shield"; : > "$CR/asked"; CRLOG="$WGS_DATA/logs/wg-shield.log"
+    cp "$RUN/networks" "$CR/networks"; cp "$WGS_RT_TABLES" "$CR/rt"
+    # no uidrange rule in this case (a namespace without --map-auto refuses them, and the log then rightly says so):
+    # no uid kept out (5014), and the default network is no Wi-Fi by its name (5016)
+    sed -i 's/^1028 .*/1028 eth0/' "$WGS_RT_TABLES"; mkdir -p "$STATE"; : > "$STATE/exempt_uids"
+    cr_warns() { grep -c ' rules check: ' "$CRLOG"; }
+    # no lookup gets an answer. The first resolver's takes 1 s while CR/slow or CR/hold is there, and goes on until
+    # CR/hold is gone (10 s at most): then a pass has read the networks and waits. A line in CR/asked each time
+    cat > "$CR/wait" <<'EOF'
+#!/bin/sh
+D=${0%/*}
+[ -e "$D/hold" ] || [ -e "$D/slow" ] || exit 0
+echo x >> "$D/asked"; sleep 1
+i=0; while [ -e "$D/hold" ] && [ $i -lt 90 ]; do sleep 0.1; i=$((i + 1)); done
+EOF
+    cat > "$CR/bb" <<'EOF'
+#!/bin/sh
+case "$1" in --list) printf 'nslookup\ntimeout\n'; exit 0 ;; timeout) ;; *) exit 1 ;; esac
+case "$*" in *" 1.1.1.1") "${0%/*}/wait" ;; esac
+exit 143
+EOF
+    printf '#!/bin/sh\n"%s/wait"\nexec "%s" "$@"\n' "$CR" "$FAKES/dumpsys" > "$CR/dumpsys"
+    printf '#!/bin/sh\nwhile :; do sleep 1; done\n' > "$CR/inotifyd"
+    # ip: a network comes up right after the rules were listed, before the one who asked has the answer
+    cat > "$CR/ip" <<EOF
+#!/bin/sh
+[ "\$*" = rule ] && [ -e "$CR/now" ] || exec "$REALIP" "\$@"
+rm -f "$CR/now"; o=\$("$REALIP" rule); WGS_IP="$REALIP" "$CR/comes" >/dev/null 2>&1; printf '%s\n' "\$o"
+EOF
+    # comes MARK TABLE: netd creates a network, the network watch sees it
+    cat > "$CR/comes" <<EOF
+#!/bin/sh
+for f in -4 -6; do "$REALIP" \$f rule add pref 16000 fwmark "\${1:-0x10065}/0x1ffff" iif lo lookup "\${2:-1029}"; done
+exec $TSH -c '. "\$WGS_MODDIR/sh/common.sh"; . "\$WGS_MODDIR/sh/tunnels.sh"; . "\$WGS_MODDIR/sh/net.sh"; fast_capture "\$1"' fc "16000:	from all fwmark \${1:-0x10065}/0x1ffff iif lo lookup \${2:-1029}"
+EOF
+    chmod 755 "$CR"/wait "$CR"/bb "$CR"/dumpsys "$CR"/inotifyd "$CR"/ip "$CR"/comes
+    cr_goes() { for f in -4 -6; do ip $f rule del pref 16000 fwmark "$1/0x1ffff"; done; }
+    cr_n() { grep -c . "$CR/asked"; }
+    cr_until() { _n=0; until "$@"; do [ "$_n" -lt 100 ] || return 1; sleep 0.1; _n=$((_n + 1)); done; }          # 10 s at most
+    cr_asked() { [ "$(cr_n)" -ge "$1" ]; }
+    cr_idle() { cr_asked "$1" && [ ! -d "$STATE/lock" ]; }
+    cr_has() { ip rule | grep -q "^5022:.*fwmark $1/0xffff"; }
+    cr_rules() { { ip rule; ip -6 rule; } | grep '^50' | grep -c "fwmark $1/0xffff"; }
+    cr_gone() { [ "$(cr_rules "$1")" = 0 ]; }
+    cr_lists() { case ",$(st nets)," in *",$1,"*) [ ! -d "$STATE/lock" ] ;; *) return 1 ;; esac; }
+    cr_dev() { r=$(ip $1 route get $2 mark "$3" 2>&1 | head -n 1); case "$r" in *" dev "*) r=${r#* dev }; echo "${r%% *}" ;; *) echo blocked ;; esac; }
+    # cr_safe MARK: where sockets go that picked this network: safe, or the way around
+    cr_safe() { _a=$(cr_dev -4 198.51.100.7 "$1"); _b=$(cr_dev -6 2001:db8:ffff::7 "$1"); case "$_a $_b" in wgs0\ blocked|blocked\ blocked) echo safe ;; *) echo "around the tunnel (IPv4 $_a, IPv6 $_b)" ;; esac; }
+    # cr_begin COMMAND: a pass that has read the networks and waits; cr_end: it goes on to its end
+    cr_begin() { _c=$(cr_n); : > "$CR/hold"; ctl "$1" > "$CR/out" 2>&1 & cr_p=$!; cr_until cr_asked $((_c + 1)) || echo "    the pass did not get to its lookup"; }
+    cr_end() { rm -f "$CR/hold"; wait "$cr_p" 2>/dev/null; }
+
+    # mobile data and what comes up later on rmnet0, an MMS network on rmnet2
+    for i in "rmnet0 10.64.0 1029" "rmnet2 10.65.0 1031"; do
+        set -- $i
+        ip link add "$1" type veth peer name "$1p"; ip link set "$1p" up; ip link set "$1" up; ip addr add "$2.2/24" dev "$1"
+        ip route add "$2.0/24" dev "$1" table "$3"; ip route add default via "$2.1" dev "$1" table "$3"; ip -6 route add default dev "$1" table "$3"
+        echo "$3 $1" >> "$WGS_RT_TABLES"
+    done
+    set --
+    printf '%s\n' "101 INTERNET&NOT_RESTRICTED&TRUSTED" "103 INTERNET&NOT_RESTRICTED&TRUSTED" "104 MMS&NOT_RESTRICTED&TRUSTED" >> "$RUN/networks"
+    conf "$WGS_DL/wg-CR-1.conf" vpn.example.com:51820; conf "$WGS_DL/wg-CR-2.conf" 203.0.113.231:51820
+    for n in 1 2; do ctl import "wg-CR-$n.conf" >/dev/null; done
+    ctl set gpay 0 >/dev/null; ctl set checks off >/dev/null
+    export WGS_BB="$CR/bb" WGS_DUMPSYS="$FAKES/dumpsys" WGS_INOTIFYD="$CR/inotifyd"
+    ctl up wg-CR-1 >/dev/null
+
+    # ---- the real watchdog next to a poll of the page; no pass by the clock for 60 s
+    : > "$CR/slow"; rm -f "$STATE/monitor.pid"
+    WGS_FAST=0 WGS_TICK=60 $TSH "$MOD/service.sh" </dev/null >/dev/null 2>&1 & cr_w=$!
+    cr_until cr_idle 2                                       # its first pass, and one more once the network watch runs
+    check "precondition: the server's name is not found, blocked; watchdog and network watch run" "handshaking resolving blocked yes" "$(st state) $(st reason) $(route_of) $(kill -0 "$cr_w" "$(cat "$STATE/monitor.pid")" 2>/dev/null && echo yes || echo no)"
+    cr_begin poll
+    for m in "0x10065 1029" "0x10068 1031"; do ip rule add pref 16000 fwmark "${m% *}/0x1ffff" iif lo lookup "${m#* }"; done
+    cr_until cr_has 0x65; cr_until cr_has 0x68
+    check "two networks come up while a poll of the page waits for its lookup: captured at once" "yes yes yes" "$(cr_has 0x65 && echo yes || echo no) $(cr_has 0x68 && echo yes || echo no) $([ -d "$STATE/lock" ] && echo yes || echo no)"
+    rm -f "$CR/hold"; n=0; o=0; e=$(( $(date +%s) + 12 ))
+    while ! cr_lists 1029/checking && [ "$(date +%s)" -lt "$e" ]; do
+        n=$((n + 1)); [ "$(cr_dev -4 198.51.100.7 0x10065)" != rmnet0 ] || o=$((o + 1))
+        sleep 0.03
+    done
+    wait "$cr_p"
+    check "from then until the watchdog's next pass is over, a socket bound to the new network goes around the tunnel" "never" "$([ "$n" -gt 0 ] || echo "nothing looked at"; [ "$o" = 0 ] && echo never || echo "yes, at $o of $n looks")"
+    check "that pass came by itself: the new network judged and in the tunnel, the MMS network out again" "1028/default,1029/checking,1031/outside blocked rmnet2 0" "$(st nets) $(cr_dev -4 198.51.100.7 0x10065) $(cr_dev -4 198.51.100.7 0x10068) $(cr_rules 0x68)"
+    check "no rules check warning" 0 "$(cr_warns)"
+    ip rule del pref 16000 fwmark 0x10065/0x1ffff; cr_until cr_gone 0x65
+    check "the network goes: its rules go at the watchdog's next pass" 0 "$(cr_rules 0x65)"
+    cr_until cr_lists 1028/default; kill "$cr_w"; wait "$cr_w" 2>/dev/null
+    ip rule del pref 16000 fwmark 0x10068/0x1ffff; rm -f "$CR/slow"; ctl status >/dev/null
+
+    # ---- the same step by step, no watchdog: CR/comes does what its network watch does
+    cr_begin status; "$CR/comes"; b=$(cr_safe 0x10065); cr_end
+    check "a network comes up while a pass waits: in the tunnel before and after the end of the pass" "safe|safe" "$b|$(cr_safe 0x10065)"
+    b=$(cr_warns); ctl status >/dev/null
+    check "the same: no rules check warning by that pass or the next, which knows the network and keeps it" "0 0 1028/default,1029/checking safe" "$b $(cr_warns) $(st nets) $(cr_safe 0x10065)"
+    # netd replaces the network's rule (another permission): a pass reads the list in between
+    cr_goes 0x10065; cr_begin status; "$CR/comes" 0x50065; cr_end
+    check "a known network whose rule netd replaces while a pass waits: still in the tunnel after the pass" safe "$(cr_safe 0x50065)"
+    cr_goes 0x50065; ctl status >/dev/null
+    check "it goes: no rule of it left after the next pass" 0 "$(cr_rules 0x65)"
+    # the network comes up just after the pass read the list: what was noted when the pass began counts
+    : > "$CR/now"; WGS_IP="$CR/ip" ctl status >/dev/null
+    check "a network comes up in the moment after the list was read: in the tunnel after the pass" "safe read" "$(cr_safe 0x10065) $([ -e "$CR/now" ] && echo "not read" || echo read)"
+    cr_goes 0x10065; ctl status >/dev/null
+
+    # nothing stays for good
+    "$CR/comes" 0x10067; b=$(cr_rules 0x67); cr_goes 0x10067; ctl status >/dev/null
+    check "captured, gone before any pass: its rules go at the next one" "yes 0" "$([ "$b" -gt 0 ] && echo yes || echo no) $(cr_rules 0x67)"
+    cr_begin status; "$CR/comes" 0x10067; b=$(cr_rules 0x67); cr_goes 0x10067; cr_end; ctl status >/dev/null
+    check "came and went while one pass waited: its rules go at the next one" "yes 0" "$([ "$b" -gt 0 ] && echo yes || echo no) $(cr_rules 0x67)"
+    "$CR/comes" 0x10067; cr_begin status; kill -9 "$(cat "$STATE/lock/pid")"; cr_end; b=$(cr_rules 0x67); cr_goes 0x10067; ctl status >/dev/null
+    check "captured, the pass after it is killed in its lookup, the network goes: its rules go at the next one" "yes 0" "$([ "$b" -gt 0 ] && echo yes || echo no) $(cr_rules 0x67)"
+    check "no rules check warning by all this" 0 "$(cr_warns)"
+    # a VPN app connects: its network, then netd's rule for the apps in it (13000)
+    cr_begin status; "$CR/comes" 0x1006c 1041; ip rule add pref 13000 fwmark 0x0/0x20000 iif lo uidrange 0-0 lookup 1041; b=$(cr_rules 0x6c); cr_end; ctl status >/dev/null
+    check "a VPN comes up while a pass waits: paused, nothing of ours left after the next pass" "yes paused android_vpn 0" "$([ "$b" -gt 0 ] && echo yes || echo no) $(st state) $(st reason) $({ ip rule; ip -6 rule; } | grep -c '^50[0-9][0-9]:')"
+    ip rule del pref 13000; cr_goes 0x1006c; ctl status >/dev/null
+
+    # off, and a restart of the phone, with something still waiting to be judged
+    cr_begin status; "$CR/comes" 0x10067; b=$(cr_rules 0x67); cr_end; ctl down >/dev/null
+    check "off after that: no rule of ours left, no list of the new network's rules" "yes off 0 " "$([ "$b" -gt 0 ] && echo yes || echo no) $(st state) $({ ip rule; ip -6 rule; } | grep -c '^50[0-9][0-9]:') $(grep -l -D skip 'fwmark 0x67/' "$STATE"/* 2>/dev/null | head -n 1)"
+    ctl up wg-CR-1 >/dev/null; cr_goes 0x10067; "$CR/comes" 0x10067
+    cr_begin status; cr_goes 0x10067; "$CR/comes" 0x10067; kill -9 "$(cat "$STATE/lock/pid")"; cr_end; cr_goes 0x10067
+    for f in -4 -6; do while p=$(ip $f rule | sed -n 's/^\(50[0-9][0-9]\):.*/\1/p' | head -n 1); [ -n "$p" ]; do ip $f rule del pref "$p"; done; done
+    ip route flush table 51820; ip link del wgs0
+    $TSH "$MOD/post-fs-data.sh" >/dev/null 2>&1
+    check "the phone restarts with such lists there: none of them left at boot" "" "$(grep -l -D skip 'fwmark 0x67/' "$STATE"/* 2>/dev/null; ls "$STATE" | grep -E '^(rules\.|fast)')"
+    : > "$STATE/exempt_uids"; ctl status >/dev/null
+    check "the first pass after the restart: blocked, no rule of the network of before" "resolving blocked 0" "$(st reason) $(route_of) $(cr_rules 0x67)"
+
+    # ---- the page's poll while the tunnel is up. A process of the watchdog's name and its mark "events work" stand
+    # in for the watchdog, so that no pass of its own comes between
+    date +%s > "$STATE/fake_hs"; ctl up wg-CR-2 >/dev/null
+    printf 'while :; do sleep 0.1; done\n' > "$CR/wg-shield/service.sh"
+    $TSH "$CR/wg-shield/service.sh" </dev/null >/dev/null 2>&1 & cr_w=$!
+    echo "$cr_w" > "$STATE/watchdog.pid"; : > "$STATE/ev_ok"
+    # cr_poll: "short" when the poll left the status file as it was, "pass" when it made one
+    cr_poll() { echo cr_mark=1 >> "$STATE/status"; date +%s > "$STATE/fake_hs"; ctl poll >/dev/null; grep -q '^cr_mark=' "$STATE/status" && echo short || echo pass; }
+    ctl status >/dev/null
+    check "up, nothing happened: a poll takes its short way" "up short short" "$(st state) $(cr_poll) $(cr_poll)"
+    "$CR/comes" 0x10067; b=$(cr_poll)
+    check "a captured network waits: the poll makes a pass that knows it, the next poll is short again" "pass 1028/default,1029/checking safe short" "$b $(st nets) $(cr_safe 0x10067) $(cr_poll)"
+    # the next pass asks dumpsys about 103 again and waits in it; it has read the list already
+    export WGS_DUMPSYS="$CR/dumpsys" WGS_NETS_RECHECK=0
+    cr_begin status; "$CR/comes" 0x10065; cr_end
+    unset WGS_NETS_RECHECK; export WGS_DUMPSYS="$FAKES/dumpsys"
+    b="$(cr_safe 0x10065) $(cr_poll)"
+    check "up, a network comes up while a pass waits: in the tunnel, and the next poll makes a pass that knows it" "safe pass 1028/default,1029/checking,1029/checking safe" "$b $(st nets) $(cr_safe 0x10065)"
+    check "after that: the poll is short again, no rules check warning" "short 0" "$(cr_poll) $(cr_warns)"
+
+    # the fake network as it was
+    kill "$cr_w"; wait "$cr_w" 2>/dev/null; rm -f "$STATE/watchdog.pid" "$STATE/ev_ok"
+    ctl down >/dev/null; cr_goes 0x10067; cr_goes 0x10065
+    ip link del rmnet0; ip link del rmnet2
+    cp "$CR/networks" "$RUN/networks"; cp "$CR/rt" "$WGS_RT_TABLES"
+    export WGS_BB="${WGS_TEST_BB:-$RUN/no-busybox}"; unset WGS_INOTIFYD
+    rm -rf "$CR" "$WGS_DL"/wg-CR-*.conf
+fi
+
 echo
 echo "passed $PASS, failed $FAILN"
 [ "$FAILN" = 0 ]
