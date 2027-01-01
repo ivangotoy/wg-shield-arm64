@@ -507,13 +507,27 @@ heal_next() {
     unset _what _hint
 }
 
+# the active tunnel is one the recovery picked, not the user
+heal_picked() { heal_load; [ -n "$H_ORIG" ] && [ "$H_CUR" = "$S_ACTIVE" ] && [ "$H_CUR" != "$H_ORIG" ]; }
+
+# another network: the step of the tunnel the recovery picked starts over, and
+# the tunnels that did not answer on the old network may be tried again
+heal_newnet() {
+    [ "$H_DEF" != "$DEF" ] || return 0
+    H_DEF=$DEF; H_TRIED=$H_CUR; H_AT=$(mono_now); heal_save
+}
+
 # called by wgs_tick when the active tunnel cannot be used (ERR): 0 = the
-# recovery picked it, not the user, and has taken its next step
+# recovery picked it and has taken its next step - or waits with it: IPv6 can
+# come some seconds after the network, so its server gets the step's time
 heal_error() {
-    heal_load
-    [ -n "$H_ORIG" ] && [ "$H_CUR" = "$S_ACTIVE" ] && [ "$H_CUR" != "$H_ORIG" ] || return 1
+    heal_picked || return 1
+    heal_newnet
+    if [ "$ERR" = endpoint_needs_ipv6 ] && [ $(( $(mono_now) - H_AT )) -lt "$HEAL_WAIT" ]; then
+        ST_STATE=handshaking; ST_REASON=recovering; ST_HSAGE="-"
+        return 0
+    fi
     wlog WARN "recovery: $H_CUR cannot be used ($ERR)"
-    H_DEF=$DEF
     heal_next
     return 0
 }
@@ -524,12 +538,12 @@ heal_tick() {
     heal_load
     if [ -n "$H_ORIG" ]; then
         # the user picked another tunnel, or the network changed: start over
-        # (on a tunnel the recovery picked: that step starts over)
+        # (on a tunnel the recovery picked it goes on from there)
         if [ "$H_CUR" != "$S_ACTIVE" ]; then
             wlog INFO "recovery: tunnel changed by the user - stopped"
             heal_clear
         elif [ "$H_DEF" != "$DEF" ]; then
-            if [ "$H_CUR" = "$H_ORIG" ]; then heal_clear; else H_DEF=$DEF; H_AT=$(mono_now); heal_save; fi
+            if [ "$H_CUR" = "$H_ORIG" ]; then heal_clear; else heal_newnet; fi
         fi
     fi
     susp_tick && return 0

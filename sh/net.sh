@@ -1627,7 +1627,7 @@ wgs_tick() {
         ST_STATE=paused; ST_REASON="android_vpn"
     elif trust_check; then
         ST_STATE=paused; ST_REASON=trusted_wifi
-    elif ! tun_exists "$S_ACTIVE"; then
+    elif ! tun_exists "$S_ACTIVE" && ! heal_picked; then
         ST_STATE=error; ST_REASON=tunnel_missing
     else
         ST_STATE=on
@@ -1651,7 +1651,7 @@ wgs_tick() {
         if [ "$rc" = 1 ]; then
             # at shutdown netd and the links go away - not a tunnel error
             shutting_down && return 2
-            heal_error && rc=4    # the recovery's tunnel, not the user's: its next step is done
+            heal_error && rc=4    # the recovery's tunnel, not the user's: it has dealt with it
         fi
         ST_TYPE=$T_TYPE
         if [ "$rc" = 1 ]; then

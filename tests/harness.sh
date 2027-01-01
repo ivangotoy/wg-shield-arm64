@@ -6194,7 +6194,26 @@ EOF
     ip -6 route del default dev wlan0 table 1028; hl_tick
     check "IPv6 server, the network's IPv6 goes during its step: the next tunnel in the same tick" "handshaking (recovering) wg-HL-2 wgs0|handshaking (recovering) wg-HL-3 wgs0" "$b|$(hl_now)"
     check "IPv6 server: nothing on the Wi-Fi at any step, the log says which tunnel and why" "|yes" "$(hl_leaks)|$([ "$(hl_why wg-HL-2 endpoint_needs_ipv6)" -ge 1 ] && echo yes || echo no)"
+    # the same, but it is back before the step is over: IPv6 can come some seconds after a new network
+    ip -6 route add default dev wlan0 table 1028; hl_start 1 26 3; hl_to "switch wg-HL-2"
+    ip -6 route del default dev wlan0 table 1028; WGS_HEAL_WAIT=60 ctl status >/dev/null; b=$(hl_now)
+    ip -6 route add default dev wlan0 table 1028; date +%s > "$HL/hs"; WGS_HEAL_WAIT=60 ctl status >/dev/null
+    check "IPv6 server, no IPv6 for one tick: its step waits, traffic stays in, then up through it" "handshaking (recovering) wg-HL-2 wgs0|up () wg-HL-2 wgs0" "$b|$(hl_now)"
+    ip -6 route del default dev wlan0 table 1028
     echo 1 > "$WGS_PROC6/all/disable_ipv6"
+
+    # the file of the tunnel the recovery picked is gone
+    hl_start 1 2 3; hl_to "switch wg-HL-2"; rm -f "$WGS_DATA/tunnels/wg-HL-2.conf"; hl_tick
+    check "the file is gone during its step: the next tunnel in the same tick, nothing on the Wi-Fi" "handshaking (recovering) wg-HL-3 wgs0|" "$(hl_now)|$(hl_leaks)"
+
+    # another network: what did not answer on the old one is tried again
+    hl_start 1 2 3; hl_to "switch wg-HL-3"; b=$(hl_sw); cp "$WGS_RT_TABLES" "$HL/rt"; echo "1029 rmnet0" >> "$WGS_RT_TABLES"
+    ip link add rmnet0 type veth peer name rmnet0p; ip link set rmnet0p up; ip link set rmnet0 up; ip addr add 10.64.0.2/24 dev rmnet0
+    ip route add 10.64.0.0/24 dev rmnet0 table 1029; ip route add default via 10.64.0.1 dev rmnet0 table 1029
+    ip rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1029; ip rule del pref 31000 lookup 1028
+    ctl status >/dev/null
+    check "another network during a switch: a tunnel that failed on the old one gets its turn again" "wg-HL-2 wg-HL-3 |handshaking (recovering) wg-HL-2 wgs0" "$b|$(hl_now)"
+    ip rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1028; ip rule del pref 31000 lookup 1029; ip link del rmnet0; cp "$HL/rt" "$WGS_RT_TABLES"
 
     # kill switch off
     hl_start 0 2x 3; hl_to "switch wg-HL-2"; b=$(hl_now); hl_found 2; ctl status >/dev/null
