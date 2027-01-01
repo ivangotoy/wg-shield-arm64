@@ -158,7 +158,7 @@ Tunnels and settings are kept on update.
 | `compat` | IPv6 blocked | IPv6 through the tunnel |
 | `dual` | IPv6 blocked, apps use IPv4 | **full IPv6 through the tunnel** |
 
-Nothing leaks in any combination. Switching the IP mode while a tunnel runs is picked up within seconds. Proton's commented-out IPv6 `Endpoint` line is only another way to reach the server - leave it commented.
+No IPv6 leaks in any combination. Switching the IP mode while a tunnel runs is picked up within seconds. Proton's commented-out IPv6 `Endpoint` line is only another way to reach the server - leave it commented.
 
 ---
 
@@ -298,6 +298,7 @@ Within about 40 seconds (10 with Check every 5 s) the banner shows *restart 1 of
 - **Host-name endpoints** are looked up with one plain DNS query outside the tunnel to Cloudflare (`1.1.1.1`, `1.0.0.1`), then Google (`8.8.8.8`) (the tunnel is not up yet); the same resolvers DNSCrypt Proxy lets root query directly
 - **Several DNS servers** - `DNS = 10.2.0.1, 10.2.0.2`: the first IPv4 server is used. Together with the tunnel check (so not with the screen off in the Battery profile, and not with the checks off), at most once a minute, the server in use is asked for `example.com` through the tunnel; any DNS answer counts. No reply twice in a row: the next server of the line is used (the log says so, `dns_server=` shows it), after the last one the first again. A tunnel that is loaded again starts with the first server. Needs the root manager's busybox (`nslookup`, `timeout`). Of the IPv6 servers only the first is used
 - **The exit address** (Dashboard **Check**, `ctl.sh exitip`) is asked over HTTPS only, with Android's `/system/bin/curl`, certificate checked: `ipinfo.io/json`, then `ipwho.is`, then `ifconfig.co/json`. Never over plain HTTP: without `curl`, or when all three fail, it is an error. The output key `proto=` stays (always `https`); `via=` is the tunnel's interface when the request went through the tunnel, as before
+- **IPv4 of an app that binds to an interface by name** (`SO_BINDTODEVICE`, e.g. to mobile data's `rmnet…`) goes out on that network, past the tunnel and the kill switch - the kernel sends it there even when no route allows it, so no routing rule can stop it. IPv6 is blocked (rule 5023, or the tunnel has no IPv6)
 - **DNS already under way when the DNS redirect changes** - when the tunnel's DNS is turned on or off or changes, a DNS flow that already exists keeps its old address translation until the kernel forgets it (UDP about 30 s, longer while it keeps getting answers). Android's resolver uses a new port for every query, so new lookups follow at once. Android has no tool to clear only those kernel entries (no `conntrack` in toybox or busybox), so WG Shield does not try
 - **Same LAN on both sides** - addresses of your own Wi-Fi network always stay local; a home VPN that uses the same range (both `192.168.1.x`) cannot reach its devices while you are on that Wi-Fi
 - **Need internet now?** Action button (off), or disable the module in the root manager and reboot - nothing of it stays active
