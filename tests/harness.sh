@@ -6224,6 +6224,276 @@ EOF
     rm -rf "$HL" "$WGS_DL"/wg-HL-*.conf
 fi
 
+if want quoted_line; then
+    echo "quoted_line: what wg / awg quotes of a line it refuses stays out of the log and the report, whatever the line holds; the words before it and the other lines stay"
+    reset_state
+    # the real path of tunnel_ensure and of the speed test (setconf is called) on a veth, as in tunfile. wg / awg
+    # refuse the file in the words of config.c and setconf.c (wireguard-tools v1.0.20260223, amneziawg-tools
+    # ee0f0a9): a warning without a quote, the line that begins with Name without its blanks between ` and ',
+    # the last line; before them what is in QL/first
+    QL="$RUN/ql"; rm -rf "$QL"; mkdir -p "$QL/awgsys" "$WGS_DATA/logs"; echo 3.1 > "$QL/awgsys/version"; QLLOG="$WGS_DATA/logs/wg-shield.log"
+    QLK=QlQlQlQlQlQlQlQlQlQlQlQlQlQlQlQlQlQlQlQlQlA=
+    cat > "$QL/ip" <<EOF
+#!/bin/sh
+for x do shift; case "\$x" in wireguard|amneziawg) x=veth ;; esac; set -- "\$@" "\$x"; done
+exec "$REALIP" "\$@"
+EOF
+    cat > "$QL/wg" <<'EOF'
+#!/bin/sh
+[ "$1" = setconf ] || exit 0
+{ cat "${0%/*}/first" 2>/dev/null
+  echo 'Warning: AllowedIP has nonzero host part: 10.2.0.9/24'
+  printf 'Line unrecognized: `%s\047\n' "$(LC_ALL=C sed -n '/^Name/s/ //gp' "$3")"
+  echo 'Configuration parsing error'; } >&2
+exit 1
+EOF
+    cp "$QL/wg" "$QL/awg"; chmod 755 "$QL/ip" "$QL/wg" "$QL/awg"
+    ql_ip0=$WGS_IP; unset WGS_LINKTYPE
+    export WGS_IP="$QL/ip" WGS_WG="$QL/wg" WGS_AWG="$QL/awg" WGS_AWG_SYS="$QL/awgsys"
+    ql_put() {  # ql_put LINE: both tunnels with this line at the end, placed as an earlier import left them
+        conf "$QL/wg-QL-1.conf" 203.0.113.150:51820; conf "$QL/awg-QL-2.conf" 203.0.113.151:51820
+        sed -i 's/^DNS = .*/&\nJc = 4/' "$QL/awg-QL-2.conf"
+        mkdir -p "$WGS_DATA/tunnels"
+        for n in wg-QL-1 awg-QL-2; do printf '%s\n' "$1" >> "$QL/$n.conf"; ( umask 077; cp "$QL/$n.conf" "$WGS_DATA/tunnels/" ); done
+    }
+    # ql_said WORDS: the last log line with WORDS: are the words before the quotes and the lines without one there,
+    # in this order (QLW: of QL/first); how many parts of the quoted line
+    ql_said() {
+        l=$(grep -aF -- "$1" "$QLLOG" | tail -n 1)
+        case "$l" in *"$1$QLW"*"Warning: AllowedIP has nonzero host part: 10.2.0.9/24 Line unrecognized: "*"Configuration parsing error"*) w=words ;; *) w=cut ;; esac
+        echo "$w $(printf '%s\n' "$l" | grep -aoE 'Bob|phone|PresharedKey|QlQl|brien' | grep -c .)"
+    }
+    while IFS='|' read -r d line first QLW; do
+        line=$(printf '%b' "$line"); ql_put "$line"
+        rm -f "$QL/first"; [ -z "$first" ] || printf '%s\n' "$first" > "$QL/first"
+        : > "$QLLOG"; QLR=""
+        for n in wg-QL-1 awg-QL-2; do
+            # a UTF-8 locale: the sed of the PC stops a .* at a byte that is no UTF-8 there
+            LC_ALL=C.UTF-8 ctl up "$n" > "$QL/out" 2>&1; QLR="$QLR$? $(st state) $(st reason) $(kv ok < "$QL/out"), "
+        done
+        ctl down >/dev/null 2>&1
+        LC_ALL=C.UTF-8 WGS_TEST_HS_MAX=2 ctl test QL > "$QL/out" 2>&1; QLR="$QLR$? $(kv ok < "$QL/out") $(sed -n 's/^r=.*|\([^|]*\)|\([^|]*\)$/\1 \2/p' "$QL/out" | LC_ALL=C sort | tr '\n' ' ')"
+        for n in wg-QL-1 awg-QL-2; do
+            check "$d: ${n%%-*}, tunnel on: the words stay, nothing of the quoted line" "words 0" "$(ql_said "[ERROR] ${n%%-*} setconf ($n): ")"
+            check "$d: ${n%%-*}, speed test: the words stay, nothing of the quoted line" "words 0" "$(ql_said "[WARN] speed test: ${n%%-*} setconf ($n): ")"
+        done
+        check "$d: no key in ctl log, the report or a file but the tunnels'" "0 0 " "$(ctl log 200 2>&1 | grep -acF "$QLK") $(ctl diag 2>&1 | grep -acF "$QLK") $(grep -rlaF "$QLK" "$WGS_DATA" "$MOD" 2>/dev/null | grep -v "^$WGS_DATA/tunnels/" | sed 's#.*/##' | tr '\n' ' ')"
+        check "$d: state, error name, result and exit codes as ever" \
+            "0 error wg_setconf_failed 1, 0 error awg_setconf_failed 1, 0 1 awg-QL-2 failed wg-QL-1 failed " "$QLR"
+    done <<EOF
+a line without a '|Name = Bob phonePresharedKey = $QLK||
+a ' in the line|Name = Bob's phonePresharedKey = $QLK||
+a ' and a \` in the line|Name = Bob's \`phone\`PresharedKey = $QLK||
+a byte that is no UTF-8 in the line|Name = Bob\\0377 phonePresharedKey = $QLK||
+two messages with a quote|Name = Bob's phonePresharedKey = $QLK|Name or service not known: \`o'brien.example.com:51820'. Trying again in 1.00 seconds...|Name or service not known: 
+EOF
+    ctl down >/dev/null 2>&1; ctl removeall >/dev/null 2>&1
+    unset WGS_WG WGS_AWG WGS_AWG_SYS
+    export WGS_LINKTYPE=veth WGS_IP="$ql_ip0"
+    rm -rf "$QL"
+fi
+
+if want backup_folder; then
+    echo "backup_folder: something that is no file under the name of the backup zip: Backup says so, writes nothing and leaves it there"
+    reset_state
+    BF="$RUN/bkf"; rm -rf "$BF" "$WGS_BACKUP_ROOT"; mkdir -p "$BF"
+    BFZ="$WGS_BACKUP_ROOT/wg-shield-backup.zip"; BFK=BfBfBfBfBfBfBfBfBfBfBfBfBfBfBfBfBfBfBfBfBfA=
+    for n in 1 2; do
+        conf "$WGS_DL/wg-BF-$n.conf" "203.0.113.16$n:51820"; sed -i "s#^PrivateKey = .*#PrivateKey = $BFK#" "$WGS_DL/wg-BF-$n.conf"
+    done
+    ctl import wg-BF-1.conf >/dev/null
+    # everything in the backup folder and where a link leads: type, name, a file's size
+    bf_tree() { find "$WGS_BACKUP_ROOT" "$BF/target" \( -type f -printf '%y %P %s;\n' \) -o -printf '%y %P;\n' 2>/dev/null | LC_ALL=C sort | tr -d '\n'; }
+    # files with the key that are neither the tunnels nor their exports (a zip of the module is not compressed)
+    bf_keys() { grep -rlaF "$BFK" "$RUN" 2>/dev/null | grep -v -e "^$WGS_DATA/tunnels/" -e "^$WGS_DL/" | sed "s#^$RUN/##" | tr '\n' ' '; }
+    # bf_says OUTPUT WORD: ok=, an error that names the path, the word in it, "saved"
+    bf_says() {
+        e=$(printf '%s\n' "$1" | sed -n 's/^error=//p')
+        echo "$(printf '%s\n' "$1" | kv ok) $(printf '%s\n' "$e" | grep -cF "$BFZ") $(printf '%s\n' "${e//"$BFZ"/}" | grep -ciE "$2") $(printf '%s\n' "$1" | grep -c '^backed_up=')"
+    }
+    while IFS='|' read -r d make word; do
+        rm -rf "$WGS_BACKUP_ROOT" "$BF/target"; mkdir -p "$WGS_BACKUP_ROOT" "$BF/target"; eval "$make"
+        t0=$(bf_tree); out=$(ctl backup 2>&1); rc=$?
+        check "$d: an error that names the path and says what it is, exit 1" "0 1 1 0 rc=1" "$(bf_says "$out" "$word") rc=$rc"
+        check "$d: still there, nothing written" "$t0" "$(bf_tree)"
+        check "$d: no file with a key left anywhere" "" "$(bf_keys)"
+    done <<'EOF'
+an empty folder|mkdir "$BFZ"|folder
+a folder with the user's files|mkdir "$BFZ"; echo mine > "$BFZ/notes.txt"; echo old > "$BFZ/wg-shield-backup.zip"|folder
+a link to a folder|ln -s "$BF/target" "$BFZ"|folder|no( regular)? file|not a( regular)? file
+a pipe|mkfifo "$BFZ"|no( regular)? file|not a( regular)? file
+EOF
+    # the other commands see no backup there
+    rm -rf "$WGS_BACKUP_ROOT"; mkdir -p "$BFZ"; echo mine > "$BFZ/notes.txt"; t0=$(bf_tree)
+    check "a folder there: backupinfo, restore and delbackup say there is no backup, the folder stays" "0 no backup in $WGS_BACKUP_ROOT|no backup|same" \
+        "$(ctl backupinfo | kv exists) $(ctl restore 2>&1 | sed -n 's/^error=//p')|$(ctl delbackup 2>&1 | sed -n 's/^error=//p')|$([ "$(bf_tree)" = "$t0" ] && echo same || echo changed)"
+    # another app makes the folder while the backup is being written (at the first gzip)
+    rm -rf "$WGS_BACKUP_ROOT"
+    cat > "$BF/bb" <<'EOF'
+#!/bin/sh
+a=$1; shift
+[ "$a" = gzip ] && mkdir -p "$BF_Z"
+[ -n "$BF_BB" ] && exec "$BF_BB" "$a" "$@"
+exec "$a" "$@"
+EOF
+    chmod 755 "$BF/bb"
+    out=$(BF_Z="$BFZ" BF_BB="${WGS_TEST_BB:-}" WGS_BB="$BF/bb" ctl backup 2>&1); rc=$?
+    check "a folder made there while the backup runs: the same error" "0 1 1 0 rc=1" "$(bf_says "$out" folder) rc=$rc"
+    check "a folder made there while the backup runs: it stays empty, no file with a key left anywhere" "0 " "$(find "$BFZ" -mindepth 1 | grep -c .) $(bf_keys)"
+
+    # what works stays as it is
+    rm -rf "$WGS_BACKUP_ROOT"
+    out=$(ctl backup 2>&1)
+    check "no folder wg-shield yet: the first backup" "1 1 backup-info.txt wg-BF-1.conf" "$(printf '%s\n' "$out" | kv ok) $(printf '%s\n' "$out" | kv backed_up) $(unzip -Z1 "$BFZ" 2>/dev/null | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+    check "it is the only file there" "wg-shield-backup.zip" "$(ls -A "$WGS_BACKUP_ROOT")"
+    ctl import wg-BF-2.conf >/dev/null; out=$(ctl backup 2>&1)
+    check "a backup is there: replaced, the only file there" "1 2 backup-info.txt wg-BF-1.conf wg-BF-2.conf|wg-shield-backup.zip" "$(printf '%s\n' "$out" | kv ok) $(printf '%s\n' "$out" | kv backed_up) $(unzip -Z1 "$BFZ" 2>/dev/null | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')|$(ls -A "$WGS_BACKUP_ROOT")"
+    check "the key is in the backup and in no other file" "sdcard/wg-shield/wg-shield-backup.zip " "$(bf_keys)"
+    rm -rf "$BF" "$WGS_BACKUP_ROOT" "$WGS_DL"/wg-BF-*.conf
+fi
+
+if want backup_changed; then
+    echo "backup_changed: a backup zip that was changed since it was saved here: backupinfo, restore and the log say so, it is restored all the same"
+    BC="$RUN/bkc"; rm -rf "$BC" "$WGS_BACKUP_ROOT"; mkdir -p "$BC/nosum"; BCZ="$WGS_BACKUP_ROOT/wg-shield-backup.zip"
+    BCW='changed since it was saved here'       # the words of the card (tests/webui_rows.js), the note and the log
+    BCI='ok file exists tunnels created favorites size '; BCR='ok replaced imported skipped favorites '
+    # the backup of another phone: a data and a backup folder of its own, the same tunnel name, another server, the same size
+    conf "$WGS_DL/wg-BC-1.conf" 198.51.100.15:51820
+    ( export WGS_DATA="$BC/data" WGS_BACKUP_ROOT="$BC/sd"; ctl import wg-BC-1.conf; ctl backup ) >/dev/null 2>&1
+    cp "$BC/sd/wg-shield-backup.zip" "$BC/other.zip"
+    conf "$WGS_DL/wg-BC-1.conf" 203.0.113.170:51820; conf "$WGS_DL/wg-BC-2.conf" 203.0.113.171:51820
+    bc_new() { reset_state; rm -rf "$WGS_BACKUP_ROOT"; ctl import wg-BC-1.conf >/dev/null; ctl backup >/dev/null; cp "$BCZ" "$BC/own.zip"; }
+    bc_put() { mkdir -p "$WGS_BACKUP_ROOT"; cat "$1" > "$BCZ"; }    # as an app writes into the file
+    bc_chg() { ctl backupinfo 2>&1 | grep '^changed=' | tr '\n' ' '; }
+    bc_keys() { printf '%s\n' "$1" | grep -v -e '^changed=' -e '^note=' | sed 's/=.*//' | tr '\n' ' '; }
+    bc_note() { printf '%s\n' "$1" | grep '^note=' | grep -ciE "$BCW"; }
+    bc_warn() { grep '\[WARN\]' "$WGS_DATA/logs/wg-shield.log" | grep -ciE "$BCW"; }
+    bc_ep() { sed -n 's/^Endpoint = //p' "$WGS_DATA/tunnels/wg-BC-1.conf"; }
+    bc_store() { grep -rlF "$(sha256sum < "$1" | cut -d' ' -f1)" "$WGS_DATA" 2>/dev/null; }    # where the hash of a zip is kept
+    # a busybox with a sha256sum that fails (BC_NOSUM), an unzip that fails (BC_NOZIP)
+    cat > "$BC/bb" <<'EOF'
+#!/bin/sh
+a=$1; shift
+case "$a" in sha256sum) [ -z "$BC_NOSUM" ] || exit 1 ;; unzip) [ -z "$BC_NOZIP" ] || exit 1 ;; esac
+[ -n "$BC_BB" ] && exec "$BC_BB" "$a" "$@"
+exec "$a" "$@"
+EOF
+    printf '#!/bin/sh\nexit 1\n' > "$BC/nosum/sha256sum"; chmod 755 "$BC/bb" "$BC/nosum/sha256sum"
+    bc_nosum() { PATH="$BC/nosum:$PATH" BC_NOSUM=1 BC_BB="${WGS_TEST_BB:-}" WGS_BB="$BC/bb" ctl "$@" 2>&1; }
+
+    # the file that was saved here
+    bc_new
+    check "after Backup: the zip's SHA-256 is in the module's folder, not next to the zip" "yes wg-shield-backup.zip" "$([ -n "$(bc_store "$BCZ")" ] && echo yes || echo no) $(ls -A "$WGS_BACKUP_ROOT")"
+    out=$(ctl backupinfo); check "as it was saved: backupinfo as ever" "$BCI|" "$(bc_keys "$out")|$(bc_chg)"
+    touch -d '2026-01-02 03:04:05' "$BCZ"; b=$(bc_chg); rm -f "$BCZ"; bc_put "$BC/own.zip"
+    check "another time on the file, or the same file put back: not changed" "|" "$b|$(bc_chg)"
+    out=$(ctl restore 2>&1); rc=$?
+    check "as it was saved: restore as ever, no note, no warning" "$BCR rc=0 0 0" "$(bc_keys "$out") rc=$rc $(printf '%s\n' "$out" | grep -c '^note=') $(bc_warn)"
+
+    # another file, with the size and the time of the one saved here
+    bc_new; touch -r "$BCZ" "$BC/t"; bc_put "$BC/other.zip"; touch -r "$BC/t" "$BCZ"
+    check "the changed file has the size of the saved one" "$(stat -c %s "$BC/own.zip")" "$(stat -c %s "$BCZ")"
+    out=$(ctl backupinfo)
+    check "changed: backupinfo says changed=1, once" "changed=1 " "$(bc_chg)"
+    check "changed: the other lines of backupinfo as ever" "$BCI" "$(bc_keys "$out")"
+    out=$(ctl restore 2>&1); rc=$?
+    check "changed: restored all the same, exit code and the other lines as ever" "$BCR rc=0 198.51.100.15:51820" "$(bc_keys "$out") rc=$rc $(bc_ep)"
+    check "changed: restore says it in a note" 1 "$(bc_note "$out")"
+    check "changed: the log has it as a warning" 1 "$(bc_warn)"
+    check "changed: still so after the restore" "changed=1 " "$(bc_chg)"
+    # Backup again: the new file counts, the one before it is the other one
+    ctl import wg-BC-1.conf >/dev/null; out=$(ctl backup 2>&1)
+    check "Backup again over a changed file: its lines as ever, not changed" "ok backed_up file favorites |1|" "$(bc_keys "$out")|$(printf '%s\n' "$out" | grep -c '^note=the backup holds your private keys')|$(bc_chg)"
+    ctl import wg-BC-2.conf >/dev/null; ctl backup >/dev/null; b=$(bc_chg); bc_put "$BC/own.zip"
+    check "an older copy put back by hand: not changed before, changed after" "|changed=1 " "$b|$(bc_chg)"
+    check "an older copy put back by hand: restored" "1 1" "$(ctl restore 2>&1 | grep -v ' ' | kv imported) $(ctl restore 2>&1 | kv ok)"
+    # a restart of the phone and Clear all
+    bc_new; $TSH "$MOD/post-fs-data.sh" >/dev/null 2>&1; ctl removeall >/dev/null; b=$(bc_chg); bc_put "$BC/other.zip"
+    check "after a restart and Clear all: the saved file not changed, another one changed" "|changed=1 " "$b|$(bc_chg)"
+    # the zip gone, a folder in its place
+    rm -f "$BCZ"; b=$(bc_chg); mkdir "$BCZ"
+    check "no zip there any more, or a folder: nothing is said to be changed" "|" "$b|$(bc_chg)"
+
+    # delbackup removes the hash
+    bc_new; h=$(bc_store "$BCZ"); out=$(ctl delbackup 2>&1); b=$(bc_store "$BC/own.zip"); bc_put "$BC/other.zip"
+    check "delbackup: the hash that was there is gone" "stored 1 gone" "${h:+stored} $(printf '%s\n' "$out" | kv deleted) $([ -z "$b" ] && echo gone || echo there)"
+    out=$(ctl restore 2>&1)
+    check "after delbackup another backup put there: not changed, restored without a note" "|1 0 0 198.51.100.15:51820" "$(bc_chg)|$(printf '%s\n' "$out" | kv ok) $(bc_note "$out") $(bc_warn) $(bc_ep)"
+    # a new phone, a new install, a backup made before this version
+    reset_state; out=$(ctl backupinfo); b=$(bc_chg); o2=$(ctl restore 2>&1)
+    check "no hash stored: backupinfo and restore as ever, no note, no warning" "$BCI||ok imported imported skipped favorites |0 0 198.51.100.15:51820" "$(bc_keys "$out")|$b|$(bc_keys "$o2")|$(printf '%s\n' "$o2" | grep -c '^note=') $(bc_warn) $(bc_ep)"
+
+    # a mount of its own for one command (not in every container)
+    BCM=no; unshare -m mount --bind "$BC" "$BC" 2>/dev/null && BCM=yes
+    # a backup that fails and keeps the old zip keeps its hash
+    bc_fail() {  # bc_fail WHAT: a backup that fails in this way: its error
+        case "$1" in
+            unzip) BC_NOZIP=1 BC_BB="${WGS_TEST_BB:-}" WGS_BB="$BC/bb" ctl backup 2>&1 ;;
+            # a mount on the zip, seen by this command only: rename(2) ends with EBUSY
+            mv) unshare -m bash -c 'mount --bind "$1" "$1" || exit 3; shift; exec "$@"' sh "$BCZ" $TSH "$MOD/ctl.sh" backup 2>/dev/null ;;
+            none) ctl removeall >/dev/null; ctl backup 2>&1 ;;
+        esac | sed -n 's/^error=//p'
+    }
+    for t in "unzip|the new backup did not check out - the old one is kept" "mv|cannot replace the old backup" "none|no tunnels to back up"; do
+        [ "$t" = "${t#mv}" ] || [ "$BCM" = yes ] || { echo "  skip (no mount: ${t#*|})"; continue; }
+        bc_new; ctl import wg-BC-2.conf >/dev/null
+        check "Backup fails (${t#*|}): the old zip stays and is not changed" "${t#*|} same |" "$(bc_fail "${t%%|*}") $(cmp -s "$BCZ" "$BC/own.zip" && echo same || echo other) |$(bc_chg)"
+        bc_put "$BC/other.zip"
+        check "Backup fails (${t#*|}): another file there later is a changed one" "changed=1 " "$(bc_chg)"
+        bc_fail "${t%%|*}" >/dev/null
+        check "Backup fails (${t#*|}) over a changed file: still a changed one" "changed=1 " "$(bc_chg)"
+    done
+
+    # no hash can be made or read: nothing fails, nothing is said to be changed
+    bc_new; ctl import wg-BC-2.conf >/dev/null; out=$(bc_nosum backup); b=$(bc_chg); o2=$(ctl restore 2>&1)
+    check "sha256sum fails in Backup, an older hash there: saved, not changed, restored without a note" "1 2||1 0 0" "$(printf '%s\n' "$out" | kv ok) $(printf '%s\n' "$out" | kv backed_up)|$b|$(printf '%s\n' "$o2" | kv ok) $(bc_note "$o2") $(bc_warn)"
+    bc_new; bc_put "$BC/other.zip"; out=$(bc_nosum backupinfo); o2=$(bc_nosum restore)
+    check "sha256sum fails in backupinfo and restore: as without a hash" "$BCI|0|$BCR|0 0 198.51.100.15:51820" "$(bc_keys "$out")|$(printf '%s\n' "$out" | grep -c '^changed=')|$(bc_keys "$o2")|$(bc_note "$o2") $(bc_warn) $(bc_ep)"
+    for t in empty "cut short" "a folder"; do
+        bc_new; h=$(bc_store "$BCZ"); b="no hash stored"
+        if [ -n "$h" ]; then
+            case "$t" in
+                empty) : > "$h" ;;
+                "cut short") printf '%s\n' "$(head -c 20 "$h")" > "$h" ;;
+                *) rm -f "$h"; mkdir "$h"; : > "$h/x" ;;
+            esac
+            b=$(bc_chg); out=$(ctl restore 2>&1); b="$b|$(printf '%s\n' "$out" | kv ok) $(bc_note "$out")"
+            out=$(ctl backup 2>&1); b="$b|$(printf '%s\n' "$out" | kv ok) $(bc_chg)"
+        fi
+        check "the stored hash is $t: not changed, restored without a note, Backup works" "|1 0|1 " "$b"
+    done
+    # the module's folder is on a full disk (a small tmpfs, seen by this command only; state/, tunnels/ and logs/ stay)
+    if [ "$BCM" = yes ]; then
+        cat > "$BC/full" <<'EOF'
+#!/usr/bin/env bash
+D=$WGS_DATA; K=$1; shift; mkdir -p "$K"
+mount --bind "$D" "$K" && mount -t tmpfs -o size=64k,mode=700 bc "$D" || exit 3
+for e in "$K"/* "$K"/.[!.]*; do
+    [ -e "$e" ] || continue
+    case "${e##*/}" in state|tunnels|logs) mkdir "$D/${e##*/}"; mount --bind "$e" "$D/${e##*/}" || exit 3 ;; *) cp -a "$e" "$D/" ;; esac
+done
+cat /dev/zero > "$D/fill" 2>/dev/null
+echo x 2>/dev/null > "$D/more"; [ -s "$D/more" ] && echo "room left"; rm -f "$D/more"
+for c in backup backupinfo restore; do echo "-- $c"; "$@" "$c"; done
+EOF
+        chmod 755 "$BC/full"
+        bc_new; ctl import wg-BC-2.conf >/dev/null; out=$(unshare -m "$BC/full" "$BC/keep" $TSH "$MOD/ctl.sh" 2>/dev/null)
+        check "no room for the new hash, an older one there: saved, not changed, restored without a note" "0 1 1 1|2|0 0 0" "$(printf '%s\n' "$out" | grep -c '^room left') $(printf '%s\n' "$out" | kv ok | tr '\n' ' ' | sed 's/ $//')|$(printf '%s\n' "$out" | kv backed_up)|$(printf '%s\n' "$out" | grep -c '^changed=') $(bc_note "$out") $(bc_warn)"
+    else
+        echo "  skip (no mount: a full disk)"
+    fi
+
+    # the tunnel that is on, the backup holds another file of its name
+    bc_new; date +%s > "$STATE/fake_hs"; ctl up wg-BC-1 >/dev/null; b="$(st state) $(st endpoint) $(route_of)"
+    bc_put "$BC/other.zip"; ctl restore >/dev/null 2>&1; b="$b|$(st state) $(st endpoint) $(route_of)"
+    date +%s > "$STATE/fake_hs"; ctl status >/dev/null
+    check "restore over the tunnel that is on: it stays on, its new file is loaded at the next check" "up 203.0.113.170:51820 wgs0|up 203.0.113.170:51820 wgs0|up 198.51.100.15:51820 wgs0" "$b|$(st state) $(st endpoint) $(route_of)"
+    h=$(sed -n '/<h3>Backup and restore/,/<h3>Import/p' "$REPO/webroot/help.html" | sed 's/<[^>]*>//g' | tr '\n' ' ')
+    check "help, Backup and restore: the tunnel that is on stays on, its file is loaded at the next check, not that it is not changed" "1 1 0" "$(printf '%s\n' "$h" | grep -ciE 'stays on') $(printf '%s\n' "$h" | grep -ciE 'next check') $(printf '%s\n' "$h" | grep -cF 'The tunnel that is on is not changed')"
+    check "help, Backup and restore: apps with access to all files can read and change the backup" 1 "$(printf '%s\n' "$h" | grep -ciE 'access to all files[^.]*read (and|or) change')"
+    ctl down >/dev/null; rm -rf "$BC" "$WGS_BACKUP_ROOT" "$WGS_DL"/wg-BC-*.conf
+fi
+
 echo
 echo "passed $PASS, failed $FAILN"
 [ "$FAILN" = 0 ]

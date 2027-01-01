@@ -360,6 +360,33 @@ process.on('exit', () => { if (!asyncDone) { console.log('  FAIL the openExt che
     }
     ctx.ctl = ctlT; ctx.poll = pollT;
   }
+  // the Backup card: a zip that is another one than was saved here (backupinfo
+  // changed=1) is named so in the card's row, before the two taps on Restore
+  {
+    const ctlB = ctx.ctl, pollB = ctx.poll, ctB = ctx.clearTimeout, docB = ctx.document, calls = [], bEls = {};
+    const words = /changed since it was saved here/i, text = s => s.replace(/<[^>]*>/g, '');
+    const info = 'ok=1\nfile=/x/wg-shield-backup.zip\nexists=1\ntunnels=2\ncreated=1767225600\nfavorites=1\nsize=900\n';
+    let ans = info;
+    ctx.document = { getElementById: id => bEls[id] || (bEls[id] = { innerHTML: '', textContent: '', disabled: null }) };
+    ctx.clearTimeout = () => {}; ctx.poll = async () => {};
+    ctx.ctl = async a => { calls.push(a); return a === 'backupinfo' ? ans : 'ok=1\nimported=2\nskipped=0\nfavorites=1\n'; };
+    const card = async a => { ans = a; bEls['bk-body'] = { innerHTML: '' }; await vm.runInContext('loadBackup', ctx)(); return bEls['bk-body'].innerHTML; };
+    const plain = await card(info);
+    check('Backup card, no changed line: tunnels, date, favorites and size, not a word about a change', /^<div class="row">/.test(plain) && /^2 tunnelssaved .+ · 1 favorite · 900 B$/.test(text(plain)) && !/chang/i.test(plain));
+    const chg = await card(info + 'changed=1\n');
+    check('Backup card, changed=1: its row says that the file was changed since it was saved here', /^<div class="row">/.test(chg) && words.test(text(chg)));
+    check('Backup card, changed=1: tunnels, date, favorites and size are still there', text(chg).startsWith('2 tunnelssaved ') && text(chg).includes(' · 1 favorite · 900 B'));
+    const rb = { c: new Set(), textContent: 'Restore' };
+    rb.classList = { contains: x => rb.c.has(x), add: x => rb.c.add(x), remove: x => rb.c.delete(x) };
+    calls.length = 0;
+    await vm.runInContext('doRestore', ctx)(rb);
+    const first = calls.length;
+    await vm.runInContext('doRestore', ctx)(rb);
+    check('Backup card, changed=1: Restore can be tapped, asks first, restores at the second tap', bEls['bk-rest'].disabled === false && first === 0 && calls[0] === 'restore');
+    check('Backup card, saved again (no changed line): the words are gone', (await card(info)) === plain);
+    check('Backup card, no backup: "No backup yet", not a word about a change', text(await card('ok=1\nfile=/x/wg-shield-backup.zip\nexists=0\n')) === 'No backup yet.' && bEls['bk-rest'].disabled === true);
+    ctx.ctl = ctlB; ctx.poll = pollB; ctx.clearTimeout = ctB; ctx.document = docB;
+  }
   ctx.document = doc; delete ctx.ksu;
 })().catch(e => check(`openExt checks: no exception (${e && e.message})`, false))
   .finally(() => { asyncDone = true; process.exit(fail ? 1 : 0); });
