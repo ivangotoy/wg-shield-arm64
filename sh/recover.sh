@@ -34,9 +34,9 @@
 # whole time (table 51820's unreachable route stays while wgs0 is recreated).
 # A restart that fixed it is only logged; a switch or a failure is notified.
 # The attempt is forgotten when the tunnel answers, the user changes the
-# tunnel / pauses / turns it off, or the network changes - after a switch it
-# goes on there: an error of a tunnel the user did not pick is a failed step
-# (heal_error), never the state error.
+# tunnel / pauses / turns it off, or the network changes - after a switch only
+# once the tunnel can be used there: an error of a tunnel the user did not pick
+# is a failed step (heal_error), never the state error.
 #
 # Mobile data suspended (net_suspended: usually a phone call on the other SIM):
 # no server can answer then, so missing answers and handshakes say nothing
@@ -538,12 +538,13 @@ heal_tick() {
     heal_load
     if [ -n "$H_ORIG" ]; then
         # the user picked another tunnel, or the network changed: start over
-        # (on a tunnel the recovery picked it goes on from there)
+        # (on a tunnel the recovery picked only once it can be used there: an
+        # error before that is still a step's, see heal_error)
         if [ "$H_CUR" != "$S_ACTIVE" ]; then
             wlog INFO "recovery: tunnel changed by the user - stopped"
             heal_clear
         elif [ "$H_DEF" != "$DEF" ]; then
-            if [ "$H_CUR" = "$H_ORIG" ]; then heal_clear; else heal_newnet; fi
+            if [ "$H_CUR" = "$H_ORIG" ] || { [ -n "$DEF" ] && [ "$ST_REASON" != resolving ]; }; then heal_clear; else heal_newnet; fi
         fi
     fi
     susp_tick && return 0

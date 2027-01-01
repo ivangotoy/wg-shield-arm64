@@ -6211,7 +6211,7 @@ EOF
     ip link add rmnet0 type veth peer name rmnet0p; ip link set rmnet0p up; ip link set rmnet0 up; ip addr add 10.64.0.2/24 dev rmnet0
     ip route add 10.64.0.0/24 dev rmnet0 table 1029; ip route add default via 10.64.0.1 dev rmnet0 table 1029
     ip rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1029; ip rule del pref 31000 lookup 1028
-    ctl status >/dev/null
+    hl_to "switch wg-HL-2"
     check "another network during a switch: a tunnel that failed on the old one gets its turn again" "wg-HL-2 wg-HL-3 |handshaking (recovering) wg-HL-2 wgs0" "$b|$(hl_now)"
     ip rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1028; ip rule del pref 31000 lookup 1029; ip link del rmnet0; cp "$HL/rt" "$WGS_RT_TABLES"
 
