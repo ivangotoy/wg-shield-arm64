@@ -5749,6 +5749,263 @@ EOF
     export WGS_LINKTYPE=veth WGS_IP="$tf_ip0"
 fi
 
+if want key_line; then
+    echo "key_line: a key that slid onto the Endpoint or Address line is not quoted by the error about that line, an ordinary wrong value is"
+    reset_state
+    KL=Zq7xZq7xZq7xZq7xZq7xZq7xZq7xZq7xZq7xZq7xZq7=      # every part of it holds one of the marks below
+    KL32=Zq7xZq7xZq7xZq7xZq7xZq7xZq7xZq7x; KL31=${KL32%x}; KLP=Zq+/Zq+/Zq+/Zq+/Zq+/Zq+/Zq+/Zq+/Zq+/Zq+/Zq+=
+    KLN=424242424242424242424242424242424
+    KLM='Zq7|Zq\+|42424242'
+    kl_conf() {  # kl_conf FILE LINE VALUE: a usable file with this value on its Endpoint or Address line
+        conf "$1" 203.0.113.130:51820; sed -i "s#^$2 = .*#$2 = $3#" "$1"
+    }
+    kl_reason() { sed -n 's/^skipped=[^ ]* reason=//p'; }
+    # every message that quotes the value: refused with the words of today, the
+    # value named as not shown, nothing of it in the answer
+    while IFS='|' read -r d line val msg; do
+        kl_conf "$WGS_DL/kl-1.conf" "$line" "$val"
+        out=$(ctl import kl-1.conf 2>&1); rc=$?
+        r=$(printf '%s\n' "$out" | kl_reason)
+        case "$r" in "$msg"*) w=yes ;; *) w="$r" ;; esac
+        check "$d: refused, '$msg', not shown as it may hold a key" "rc=1 imported=0 words=yes note=1 key=0" "rc=$rc imported=$(printf '%s\n' "$out" | kv imported) words=$w note=$(printf '%s\n' "$r" | grep -ciE 'not shown.*key') key=$(printf '%s\n' "$out" | grep -cE "$KLM")"
+    done <<EOF
+PresharedKey behind the port|Endpoint|203.0.113.130:51820PresharedKey = $KL|Endpoint has no valid port
+the same with a blank between|Endpoint|203.0.113.130:51820 PresharedKey = $KL|Endpoint has no valid port
+PresharedKey behind an address without a port|Endpoint|203.0.113.130PresharedKey = $KL|Endpoint needs host:port
+a key before a port that is too high|Endpoint|$KL.example:70000|Endpoint port must be 1-65535
+PresharedKey in the brackets of an IPv6 address|Endpoint|[2001:db8::10PresharedKey = $KL]:51820|Endpoint is not a usable IPv6 address
+PresharedKey before the host|Endpoint|PresharedKey = $KL@vpn.example.com:51820|Endpoint must be an IPv4 address, an IPv6 address in brackets or a host name
+a key without its = as the host|Endpoint|${KL%=}:51820|Endpoint host name has no domain
+33 digits as the host|Endpoint|$KLN:51820|Endpoint is not a valid IPv4 address
+HeaderProtectionKey behind the Address|Address|10.2.0.2/32HeaderProtectionKey = $KL|bad Address
+PresharedKey behind the Address|Address|10.2.0.2/32PresharedKey = $KL|bad Address
+33 digits as the Address|Address|$KLN|bad Address
+a part of a key behind its name, small letters|Endpoint|203.0.113.130:51820presharedkey = Zq7x|Endpoint has no valid port
+a part of a key behind its name, capitals|Address|10.2.0.2/32HEADERPROTECTIONKEY = Zq7x|bad Address
+a key without a name|Endpoint|203.0.113.130:51820$KL|Endpoint has no valid port
+a key with + and / in it, without a name|Endpoint|203.0.113.130:$KLP|Endpoint has no valid port
+32 characters of a key, without a name|Endpoint|203.0.113.130:$KL32|Endpoint has no valid port
+EOF
+    check "log: a line for each refused file, no key in it" "16 0" "$(grep -c 'import: kl-1 skipped - ' "$WGS_DATA/logs/wg-shield.log") $(grep -cE "$KLM" "$WGS_DATA/logs/wg-shield.log")"
+    # an ordinary wrong value: the whole answer as it always was
+    while IFS='|' read -r d line val want_r; do
+        kl_conf "$WGS_DL/kl-2.conf" "$line" "$val"
+        check "$d: quoted as before" "$want_r" "$(ctl import kl-2.conf 2>&1 | kl_reason)"
+    done <<EOF
+a host with blanks in it|Endpoint|vpn_a . example.com : 51820|Endpoint must be an IPv4 address, an IPv6 address in brackets or a host name (got 'vpn_a.example.com:51820')
+no port|Endpoint|203.0.113.130|Endpoint needs host:port (got '203.0.113.130')
+nothing|Endpoint||Endpoint needs host:port (got '')
+a port that is too high|Endpoint|203.0.113.130:70000|Endpoint port must be 1-65535 (got '203.0.113.130:70000')
+no IPv6 address|Endpoint|[2001:db8::zz]:51820|Endpoint is not a usable IPv6 address (got '[2001:db8::zz]:51820')
+a host without a domain|Endpoint|vpn:51820|Endpoint host name has no domain (got 'vpn:51820')
+31 characters|Endpoint|203.0.113.130:$KL31|Endpoint has no valid port (got '203.0.113.130:$KL31')
+an Address that is none|Address|10.2.0.300/32|bad Address '10.2.0.300/32'
+EOF
+    # usable files that look like it are imported as before
+    kl_conf "$WGS_DL/kl-3.conf" Endpoint monkey.example.com:51820
+    kl_conf "$WGS_DL/kl-4.conf" Endpoint abcdefghijabcdefghijabcdefghijabcdefghij.example.com:51820
+    kl_conf "$WGS_DL/kl-5.conf" Address "10.2.0.2/32, 2001:db8:2::2/128PresharedKey = $KL"
+    out=$(for n in 3 4 5; do ctl import "kl-$n.conf" 2>&1; done)
+    check "a host name with key or 40 letters in it, a key behind the IPv6 address: imported as before, no key in the answer" "1 1 1 0" "$(for n in 3 4 5; do printf '%s\n' "$out" | grep -c "^imported=kl-$n endpoint="; done | tr '\n' ' ')$(printf '%s\n' "$out" | grep -cE "$KLM")"
+    ctl removeall >/dev/null
+
+    # the file of the tunnel that is on, changed by root: kl_edit LINE VALUE
+    # fills KLW (the places that hold a key), KLR (exit codes of status, up and
+    # the Action button), KLF (the keys of the status file) and KLS (state,
+    # reason, the module's card)
+    kl_edit() {
+        reset_state
+        kl_conf "$WGS_DL/kl-6.conf" Endpoint 203.0.113.130:51820
+        ctl import kl-6.conf >/dev/null; ctl up kl-6 >/dev/null
+        KLW=""; KLR=""; [ "$(st state)" = handshaking ] || KLW="setup: $(st state) "
+        kl_conf "$WGS_DATA/tunnels/kl-6.conf" "$1" "$2"
+        for c in status poll list "up kl-6" diag "log 400"; do
+            # shellcheck disable=SC2086 # the command and its argument
+            out=$(ctl $c 2>&1); rc=$?
+            case "$c" in status|up*) KLR="$KLR$rc " ;; esac
+            printf '%s\n' "$out" | grep -qE "$KLM" && KLW="$KLW${c%% *} "
+            [ "$c" = status ] && { KLF=$(sed 's/=.*//' "$STATE/status" | tr '\n' ' '); KLS="$(st state) $(st reason)|$(sed -n 's/^description=.* Status: //p' "$MOD/module.prop")"; grep -qE "$KLM" "$MOD/module.prop" && KLW="${KLW}card "; }
+        done
+        ctl down >/dev/null 2>&1
+        out=$($TSH "$MOD/action.sh" 2>&1); KLR="$KLR$?"
+        printf '%s\n' "$out" | grep -qE "$KLM" && KLW="${KLW}action "
+        KLW="$KLW$(grep -rlE "$KLM" "$WGS_DATA" 2>/dev/null | grep -v "^$WGS_DATA/tunnels/" | sed "s#^$WGS_DATA/##" | sort | tr '\n' ' ')"
+        ctl down >/dev/null 2>&1
+    }
+    kl_edit Endpoint 203.0.113.130:x; r0=$KLR; f0=$KLF
+    check "a stored file with an ordinary wrong Endpoint: state, reason and card quote it" "error invalid_tunnel: Endpoint has no valid port (got '203.0.113.130:x')|⚠️ Error: the tunnel file is invalid: Endpoint has no valid port (got '203.0.113.130:x') · direct connection" "$KLS"
+    for t in "Endpoint|203.0.113.130:51820PresharedKey = $KL|Endpoint has no valid port" "Address|10.2.0.2/32HeaderProtectionKey = $KL|bad Address"; do
+        m=${t##*|}; v=${t#*|}; v=${v%|*}; kl_edit "${t%%|*}" "$v"
+        check "a stored file with a key on its ${t%%|*} line: no key in status, poll, list, up, diag, log, Action button, card or a file outside tunnels/" "" "$KLW"
+        case "$KLS" in "error invalid_tunnel: $m"*"|⚠️ Error: the tunnel file is invalid: $m"*" · direct connection") w=yes ;; *) w=no ;; esac
+        check "a stored file with a key on its ${t%%|*} line: state error, '$m' in reason and card, exit codes and keys of the status file as with any wrong value" "yes $r0|$f0" "$w $KLR|$KLF"
+    done
+
+    # a file in an export zip, and in the backup
+    if command -v python3 >/dev/null; then
+        reset_state
+        kl_conf "$RUN/kl-a.conf" Endpoint "203.0.113.130:51820PresharedKey = $KL"
+        kl_conf "$RUN/kl-b.conf" Address "10.2.0.2/32HeaderProtectionKey = $KL"
+        conf "$RUN/kl-c.conf" 203.0.113.131:51820
+        python3 -I - "$WGS_DL/kl.zip" "$RUN" <<'EOF'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    for n in ("kl-a.conf", "kl-b.conf", "kl-c.conf"): z.write(sys.argv[2] + "/" + n, n)
+EOF
+        mkdir -p "$WGS_BACKUP_ROOT"; cp "$WGS_DL/kl.zip" "$WGS_BACKUP_ROOT/wg-shield-backup.zip"
+        for c in "import kl.zip" restore; do
+            ctl removeall >/dev/null
+            # shellcheck disable=SC2086 # the command and its argument
+            out=$(ctl $c 2>&1)
+            check "${c%% *} of a zip with two such files: both refused with their words, the third there, no key in answer or log" "1 2 1 1 0 0" "$(printf '%s\n' "$out" | kv imported) $(printf '%s\n' "$out" | kv skipped) $(printf '%s\n' "$out" | grep -c '^skipped=kl-a reason=Endpoint has no valid port') $(printf '%s\n' "$out" | grep -c '^skipped=kl-b reason=bad Address') $(printf '%s\n' "$out" | grep -cE "$KLM") $(grep -cE "$KLM" "$WGS_DATA/logs/wg-shield.log")"
+        done
+    else
+        echo "  skip (python3 missing)"
+    fi
+    rm -rf "$WGS_DL"/kl-*.conf "$WGS_DL/kl.zip" "$RUN"/kl-?.conf "$WGS_BACKUP_ROOT"
+fi
+
+if want junk_size; then
+    echo "junk_size: a .conf whose I1 to I5 are together longer than awg's block takes (3680 characters) is refused at import and restore, a stored tunnel loads as before"
+    reset_state
+    # awg (amneziawg-tools ee0f0a9, src/config.c config_read_line) keeps the
+    # value without the blanks around it, up to a '#', blanks inside included
+    js_v() { printf '<b 0x%s>' "$(head -c $(($1 - 6)) /dev/zero | tr '\0' a)"; }   # js_v N: a value of N characters
+    js_conf() {  # js_conf NAME LINES: LINES behind the DNS line
+        conf "$WGS_DL/$1.conf" 203.0.113.140:51820; printf '%s\n' "$2" > "$RUN/js-lines"
+        sed -i "/^DNS = /r $RUN/js-lines" "$WGS_DL/$1.conf"
+    }
+    js_imp() {  # js_imp NAME SUM: imported=, the file there, its reason names SUM and the limit
+        out=$(ctl import "$1.conf" 2>&1); r=$(printf '%s\n' "$out" | sed -n "s/^skipped=$1 reason=//p")
+        echo "$(printf '%s\n' "$out" | kv imported) $([ -e "$WGS_DATA/tunnels/$1.conf" ] && echo there || echo none) $(printf '%s\n' "$r" | grep -cw -e "$2") $(printf '%s\n' "$r" | grep -cw 3680)"
+    }
+    TAB=$(printf '\t')
+    five=$(for i in 1 2 3 4 5; do echo "I$i = $(js_v 736)"; done)
+
+    js_conf js-usual "Jc = 4
+I1 = $(js_v 2507)"
+    check "one I1 of 2507 characters: imported" "1 there 0 0" "$(js_imp js-usual 2507)"
+    js_conf js-t1 "I1 = $(js_v 3680)"
+    check "one I1 of 3680: imported" "1 there 0 0" "$(js_imp js-t1 3680)"
+    js_conf js-t2 "$five"
+    check "I1 to I5 of 736 each, together 3680: imported" "1 there 0 0" "$(js_imp js-t2 3680)"
+    js_conf js-t3 "$TAB I1 $TAB=  $TAB$(js_v 3680) $TAB  # a comment behind it"
+    check "3680 with blanks around it and a comment behind it: imported" "1 there 0 0" "$(js_imp js-t3 3680)"
+    js_conf js-t4 "$five"; sed -i 's/$/\r/' "$WGS_DL/js-t4.conf"
+    check "3680 in a file with line ends CR LF: imported" "1 there 0 0" "$(js_imp js-t4 3680)"
+    js_conf js-t5 "i1 = $(js_v 3681)
+I1 = $(js_v 100)"
+    check "i1 of 3681, then I1 of 100: the last one counts, imported" "1 there 0 0" "$(js_imp js-t5 3681)"
+    js_conf js-t6 "I1 = $(js_v 100)
+# I2 = $(js_v 3681)
+; I3 = $(js_v 3681)"
+    check "long ones on lines that begin with # or ;: not counted, imported" "1 there 0 0" "$(js_imp js-t6 3781)"
+
+    js_conf js-r1 "I1 = $(js_v 3681)"
+    check "one I1 of 3681: refused, the reason names 3681 and 3680" "0 none 1 1" "$(js_imp js-r1 3681)"
+    check "the log says it too" 1 "$(grep 'import: js-r1 skipped - ' "$WGS_DATA/logs/wg-shield.log" | grep -w 3681 | grep -cw 3680)"
+    js_conf js-r2 "${five%>}a>"
+    check "I1 to I5 together 3681: refused" "0 none 1 1" "$(js_imp js-r2 3681)"
+    js_conf js-r3 "I1 = $(js_v 2500)
+I2 = $(js_v 2500)"
+    check "I1 and I2 of 2500 each: refused" "0 none 1 1" "$(js_imp js-r3 5000)"
+    js_conf js-r4 "$TAB I4=$(js_v 3674) <r  8>  "
+    check "3678 characters and 3 blanks between them, the line indented: 3678 + 3 = 3681, refused" "0 none 1 1" "$(js_imp js-r4 3681)"
+    js_conf js-r5 "I1 = $(js_v 100)
+i1 = $(js_v 3681)"
+    check "I1 of 100, then i1 of 3681: the last one counts, refused" "0 none 1 1" "$(js_imp js-r5 3681)"
+    # an empty one is left out of what awg is given (tun_setconf): awg stores the long one
+    js_conf js-r6 "I1 = $(js_v 3681)
+I1 = "
+    check "I1 of 3681, then an empty I1, which awg never gets: refused" "0 none 1 1" "$(js_imp js-r6 3681)"
+    js_conf js-usual "I1 = $(js_v 3681)"
+    ctl import js-usual.conf >/dev/null 2>&1
+    check "refused under the name of a tunnel that is there: that one stays" 1 "$(grep -c "^I1 = $(js_v 2507)\$" "$WGS_DATA/tunnels/js-usual.conf")"
+
+    # stored by an earlier version: listed, loaded and given to awg as before.
+    # An ip that makes "type amneziawg" a veth, an awg that keeps what it gets
+    ctl removeall >/dev/null
+    JS="$RUN/js"; rm -rf "$JS"; mkdir -p "$JS/sys"; echo 3.1 > "$JS/sys/version"
+    cat > "$JS/ip" <<EOF
+#!/bin/sh
+for x do shift; case "\$x" in wireguard|amneziawg) x=veth ;; esac; set -- "\$@" "\$x"; done
+exec "$REALIP" "\$@"
+EOF
+    printf '#!/bin/sh\n[ "$1" = setconf ] && cp "$3" "%s/given"\nexit 0\n' "$JS" > "$JS/awg"
+    chmod 755 "$JS/ip" "$JS/awg"
+    js_up() {  # js_up NAME: its state, its I lines at awg as in the file
+        rm -f "$JS/given"
+        ( unset WGS_LINKTYPE; export WGS_IP="$JS/ip" WGS_AWG="$JS/awg" WGS_AWG_SYS="$JS/sys"; ctl up "$1" >/dev/null 2>&1 )
+        echo "$(st state) $([ "$(grep '^I[1-5]' "$JS/given" 2>/dev/null)" = "$(grep '^I[1-5]' "$WGS_DATA/tunnels/$1.conf")" ] && echo same || echo changed)"
+    }
+    js_conf js-usual "I1 = $(js_v 2507)
+I2 = <r 16>  <t>"
+    ctl import js-usual.conf >/dev/null
+    js_conf js-old "I1 = $(js_v 2000)
+I2 = $(js_v 2000)"
+    ( umask 077; cp "$WGS_DL/js-old.conf" "$WGS_DATA/tunnels/" )
+    check "an imported one of usual size: on, awg gets I1 and I2 as they are in the file" "handshaking same" "$(js_up js-usual)"
+    check "a stored tunnel with 4000 characters: on as before, awg gets I1 and I2 as they are in the file" "handshaking same" "$(js_up js-old)"
+    check "a stored tunnel with 4000 characters: list and poll show it as usable" "1 0 1" "$(ctl list | grep -c '^tunnel=js-old endpoint=') $(ctl list | grep -c 'invalid=1') $(ctl poll | grep -c '^t=js-old|203\.0\.113\.140:51820|')"
+    ( unset WGS_LINKTYPE; export WGS_IP="$JS/ip" WGS_AWG="$JS/awg" WGS_AWG_SYS="$JS/sys"; ctl down >/dev/null 2>&1 )
+
+    # the backup takes both; the restore refuses the long one
+    check "backup: both stored" 2 "$(ctl backup | kv backed_up)"
+    js_long() { printf '%s\n' "$out" | grep '^skipped=js-old reason=' | grep -w 4000 | grep -cw 3680; }
+    out=$(ctl restore 2>&1)
+    check "restore while both are there: the long one refused with its reason, the stored file stays" "1 1 1 yes" "$(printf '%s\n' "$out" | kv imported) $(printf '%s\n' "$out" | kv skipped) $(js_long) $(cmp -s "$WGS_DL/js-old.conf" "$WGS_DATA/tunnels/js-old.conf" && echo yes || echo no)"
+    ctl removeall >/dev/null
+    out=$(ctl restore 2>&1)
+    check "restore after Clear all: the usual one is back, the long one refused" "1 1 1 js-usual.conf" "$(printf '%s\n' "$out" | kv imported) $(printf '%s\n' "$out" | kv skipped) $(js_long) $(ls "$WGS_DATA/tunnels")"
+    ctl removeall >/dev/null
+    cp "$WGS_BACKUP_ROOT/wg-shield-backup.zip" "$WGS_DL/js.zip"
+    out=$(ctl import js.zip 2>&1)
+    check "both in an export zip: the usual one imported, the long one refused" "1 1 1 js-usual.conf" "$(printf '%s\n' "$out" | kv imported) $(printf '%s\n' "$out" | kv skipped) $(js_long) $(ls "$WGS_DATA/tunnels")"
+    rm -rf "$JS" "$RUN/js-lines" "$WGS_DL"/js-*.conf "$WGS_DL/js.zip" "$WGS_BACKUP_ROOT"
+fi
+
+if want zip_limit; then
+    echo "zip_limit: a .conf over 1 MB is refused in an export zip as it is alone, the other files of the zip are imported"
+    reset_state
+    zl_conf() {  # zl_conf FILE LAST-OCTET SIZE: a usable tunnel file of exactly SIZE bytes (comment lines behind it)
+        conf "$1" "203.0.113.$2:51820"
+        yes '# a comment of the one who made this file, to fill it up' | head -c $(($3 - $(stat -c %s "$1"))) >> "$1"
+    }
+    zl_same() { cmp -s "$1" "$WGS_DATA/tunnels/$2" && echo same || echo no; }
+    mkdir -p "$RUN/zl"
+    zl_conf "$RUN/zl/zl-full.conf" 150 1048576
+    zl_conf "$RUN/zl/zl-over.conf" 151 1048577
+    conf "$RUN/zl/zl-small.conf" 203.0.113.152:51820
+    check "the sample files: 1048576 and 1048577 bytes" "1048576 1048577" "$(stat -c %s "$RUN/zl/zl-full.conf" "$RUN/zl/zl-over.conf" | tr '\n' ' ' | sed 's/ $//')"
+    cp "$RUN/zl"/zl-full.conf "$RUN/zl"/zl-over.conf "$WGS_DL/"
+    check "1048576 bytes, alone: imported whole" "1 same" "$(ctl import zl-full.conf | kv imported) $(zl_same "$RUN/zl/zl-full.conf" zl-full.conf)"
+    out=$(ctl import zl-over.conf 2>&1); rc=$?
+    alone=$(printf '%s\n' "$out" | sed -n 's/^skipped=.* reason=//p')
+    check "one byte more, alone: refused" "1 0 1 larger than 1 MB" "$rc $(printf '%s\n' "$out" | kv imported) $(printf '%s\n' "$out" | kv skipped) $alone"
+    ctl removeall >/dev/null
+    if command -v python3 >/dev/null; then
+        cp "$RUN/zl/zl-over.conf" "$RUN/zl/zl-big.CONF"
+        python3 -I - "$WGS_DL" "$RUN/zl" <<'EOF'
+import sys, zipfile
+dl, src = sys.argv[1:]
+for zname, names in (("zl-mix.zip", ("zl-full.conf", "zl-over.conf", "zl-big.CONF", "zl-small.conf")), ("zl-one.zip", ("zl-over.conf",))):
+    with zipfile.ZipFile(dl + "/" + zname, "w", zipfile.ZIP_DEFLATED) as z:
+        for n in names: z.write(src + "/" + n, n)
+EOF
+        out=$(ctl import zl-mix.zip 2>&1); rc=$?
+        check "a zip with two files over 1 MB: both refused, for the reason given alone" "2 2" "$(printf '%s\n' "$out" | kv skipped) $(printf '%s\n' "$out" | grep -cE "^skipped=zl-(over|big)[^ ]* reason=$alone\$")"
+        check "the two are not stored" "" "$(ls "$WGS_DATA/tunnels" | grep -E 'over|big' | tr '\n' ' ')"
+        check "the log names them with that reason" 2 "$(grep -E 'import: zl-(over|big)[^ ]* skipped - ' "$WGS_DATA/logs/wg-shield.log" | sed '1d' | grep -cF "$alone")"
+        check "the other files of that zip: imported whole, the one of 1048576 bytes too" "0 1 same same" "$rc $(printf '%s\n' "$out" | kv ok) $(zl_same "$RUN/zl/zl-full.conf" zl-full.conf) $(zl_same "$RUN/zl/zl-small.conf" zl-small.conf)"
+        ctl removeall >/dev/null
+        out=$(ctl import zl-one.zip 2>&1); rc=$?
+        check "a zip with nothing but one over 1 MB: refused, counted, not stored" "1 0 0 1 0" "$rc $(printf '%s\n' "$out" | kv ok) $(printf '%s\n' "$out" | kv imported) $(printf '%s\n' "$out" | kv skipped) $(ls "$WGS_DATA/tunnels" | grep -c .)"
+    else
+        echo "  skip (python3 missing)"
+    fi
+    rm -rf "$RUN/zl" "$WGS_DL"/zl-*
+fi
+
 echo
 echo "passed $PASS, failed $FAILN"
 [ "$FAILN" = 0 ]
