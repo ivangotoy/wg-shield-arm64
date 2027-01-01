@@ -6006,6 +6006,266 @@ EOF
     rm -rf "$RUN/zl" "$WGS_DL"/zl-*
 fi
 
+if want net_text; then
+    echo "net_text: text a Wi-Fi sends (DHCP domain, name) that reads like the dumpsys line of another network says nothing about that network"
+    reset_state
+    NT="$RUN/nt"; rm -rf "$NT"; mkdir -p "$NT"
+    printf '#!/bin/sh\n[ "$1" = connectivity ] || exit 0\necho x >> "%s"\ncat "%s"\n' "$NT/calls" "$NT/dump" > "$NT/dumpsys"; chmod 755 "$NT/dumpsys"
+    nt_ds0=$WGS_DUMPSYS; export WGS_DUMPSYS="$NT/dumpsys"
+    V='INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VPN&NOT_SUSPENDED&VALIDATED'
+    # nt_net ID TRANSPORT IFACE DOMAIN CAPABILITIES [WIFI-NAME]: a network as AOSP's ConnectivityService.dumpNetworks
+    # prints it: NetworkAgentInfo.toString (lp{} with the domain, then nc{}), its requests below it
+    nt_net() {
+        printf '%s\n' "  NetworkAgentInfo{network{$1}  handle{$(( $1 * 4294967296 + 13 ))}  ni{$2 CONNECTED} created=2026-01-01T08:00:00.000Z Score(Policies : IS_VALIDATED ; KeepConnected : 0)   created 2026-01-01T08:00:00.100Z lp{{InterfaceName: $3 LinkAddresses: [ 192.0.2.2/24 ] DnsAddresses: [ /192.0.2.53 ] Domains: $4 MTU: 1500 Routes: [ 0.0.0.0/0 -> 192.0.2.1 $3 mtu 0 ]}} nc{[ Transports: $2${5:+ Capabilities: $5} LinkUpBandwidth>=1Kbps LinkDnBandwidth>=1Kbps${6:+ TransportInfo: <SSID: \"$6\", BSSID: 02:00:00:00:00:00>} UnderlyingNetworks: Null]}}" \
+            "    Requests: REQUEST:1 LISTEN:0 BACKGROUND_REQUEST:0 total:1" \
+            "      NetworkRequest [ REQUEST id=7, [ Capabilities: INTERNET&NOT_RESTRICTED&TRUSTED ] ]"
+    }
+    # nt_dump DOMAIN [WIFI-NAME [DOMAIN OF THE SECOND WI-FI, number 106]]: Wi-Fi 100, mobile data 101 (words: $MOB),
+    # the operator's networks 103 (IMS) and 104 (MMS), 105 without the word Capabilities
+    MOB=$V
+    nt_dump() {
+        {   nt_net 100 WIFI wlan0 "$1" "$V" "${2:-Example}"
+            nt_net 101 CELLULAR rmnet6 null "$MOB"
+            nt_net 103 CELLULAR rmnet6 null 'IMS&INTERNET&TRUSTED&NOT_VPN&NOT_SUSPENDED&VALIDATED'
+            nt_net 104 CELLULAR rmnet6 null 'MMS&NOT_RESTRICTED&TRUSTED&NOT_VPN&NOT_SUSPENDED&VALIDATED'
+            nt_net 105 CELLULAR rmnet6 null ""
+            [ -z "${3:-}" ] || nt_net 106 WIFI wlan3 "$3" "$V" Second
+        } > "$NT/dump"
+    }
+    # a line of its own in the domain (DhcpPacket.readAsciiString keeps a line feed): about network 101, with the words $1;
+    # the rest of the Wi-Fi's own line follows on a third one
+    nt_lf() { printf 'x\n  NetworkAgentInfo{network{101}  handle{2}  ni{MOBILE CONNECTED} nc{[ Transports: CELLULAR%s ]}}\n  y' "${1:+ Capabilities: $1}"; }
+    nt_way() { r=$(ip route get 1.1.1.1 mark "$1" 2>&1 | head -n 1); case "$r" in *" dev "*) r=${r#* dev }; echo "${r%% *}" ;; *) echo blocked ;; esac; }
+    # asks dumpsys now: what the networks are (the status), where sockets bound to 101, 103, 104, 105 go
+    nt_now() { rm -f "$STATE/nets"; ctl status >/dev/null; echo "$(st nets) $(nt_way 0x10065) $(nt_way 0x10067) $(nt_way 0x10068) $(nt_way 0x10069)"; }
+
+    ip link add rmnet6 type veth peer name rmnet6p && ip link set rmnet6p up && ip link set rmnet6 up
+    ip addr add 10.71.0.2/24 dev rmnet6
+    ip route add 10.71.0.0/24 dev rmnet6 table 1040; ip route add default via 10.71.0.1 dev rmnet6 table 1040
+    echo "1040 rmnet6" >> "$WGS_RT_TABLES"
+    for m in 65 67 68 69; do ip rule add pref 16000 fwmark "0x100$m/0x1ffff" iif lo lookup 1040; done
+    conf "$WGS_DL/wg-NT-1.conf" 203.0.113.191:51820
+    ctl import wg-NT-1.conf >/dev/null; ctl set gpay 0 >/dev/null; ctl set checks off >/dev/null
+    nt_dump home.example; date +%s > "$STATE/fake_hs"; ctl up wg-NT-1 >/dev/null
+
+    real="1028/default,1040/tunnel,1040/outside,1040/outside,1040/outside wgs0 rmnet6 rmnet6 rmnet6"
+    unsure="1028/default,1040/checking,1040/outside,1040/outside,1040/outside wgs0 rmnet6 rmnet6 rmnet6"
+    check "real lines: mobile data in the tunnel; IMS, MMS and a network without the word Capabilities outside" "up $real" "$(st state) $(nt_now)"
+    sed 's/^ *NetworkAgentInfo/NetworkAgentInfo/' "$NT/dump" > "$NT/d"; cp "$NT/d" "$NT/dump"; b=$(nt_now)
+    sed 's/^NetworkAgentInfo/      NetworkAgentInfo/' "$NT/d" > "$NT/dump"
+    check "real lines without blanks before them, with more: the same" "$real|$real" "$b|$(nt_now)"
+    check "state/nets: the networks, a time, then '<netId> <table> <class> <number>' each" "1 1 5 0" \
+        "$(awk 'NR == 1 { k = /^0x64 100 0 1028 1028;.*\|0x64$/ } NR == 2 { t = /^[0-9]+$/ } NR > 2 { if (/^0x[0-9a-f]+ [^ ]+ (default|tunnel|checking|outside) [0-9]+$/) n++; else bad++ } END { print k + 0, t + 0, n + 0, bad + 0 }' "$STATE/nets")"
+
+    # on the Wi-Fi's own line
+    nt_dump 'NetworkAgentInfo{network{101} Capabilities: MMS x'
+    check "a DHCP domain that reads like mobile data's line (MMS): mobile data stays in the tunnel" "$real" "$(nt_now)"
+    nt_dump home.example 'NetworkAgentInfo{network{104}'
+    check "a Wi-Fi name that reads like the MMS network's line: the MMS network stays outside" "$real" "$(nt_now)"
+
+    # a line of its own, from a Wi-Fi with a lower number: before the real one
+    nt_dump "$(nt_lf MMS)"; : > "$NT/calls"
+    check "a domain with a line feed brings a line about mobile data (MMS) before the real one: not known, in the tunnel" "$unsure" "$(nt_now)"
+    b=$(grep -c . "$NT/calls"); ctl status >/dev/null; b="$b $(( $(grep -c . "$NT/calls") - b ))"
+    : > "$NT/calls"; sed -i "2s/.*/$(( $(cut -d. -f1 /proc/uptime) - 11 ))/" "$STATE/nets"; ctl status >/dev/null
+    check "the same: one dumpsys call, none at the next tick, one again after 10 s" "1 0 1" "$b $(grep -c . "$NT/calls")"
+    nt_dump home.example; sed -i "2s/.*/$(( $(cut -d. -f1 /proc/uptime) - 11 ))/" "$STATE/nets"; ctl status >/dev/null
+    check "that line gone: mobile data is known again at the next look" "1028/default,1040/tunnel,1040/outside,1040/outside,1040/outside" "$(st nets)"
+    nt_dump "$(nt_lf '')"
+    check "a line without the word Capabilities before the real one: not known, in the tunnel" "$unsure" "$(nt_now)"
+    nt_dump "$(nt_lf MMS; echo; nt_lf "$V")"
+    check "two lines, the second with mobile data's own words: still not known, in the tunnel" "$unsure" "$(nt_now)"
+    nt_dump "$(nt_lf "$V")"
+    check "a second line with the same capabilities counts as one: mobile data as ever" "$real" "$(nt_now)"
+    # from a second Wi-Fi with a higher number: after the real one
+    nt_dump home.example Example "$(nt_lf MMS)"
+    check "the line comes after the real one: not known either, in the tunnel" "$unsure" "$(nt_now)"
+
+    # the networks whose line holds text of their own (net_dhcp): 107 Ethernet, 108 USB, 109 Bluetooth, 110 a second Wi-Fi
+    printf '%s\n' "1041 eth3" "1042 usb3" "1043 bt-pan" "1044 wlan3" >> "$WGS_RT_TABLES"
+    i=0; for m in 6b 6c 6d 6e; do i=$((i + 1)); ip rule add pref 16000 fwmark "0x100$m/0x1ffff" iif lo lookup "104$i"; done
+    nt_own() {  # nt_own DOMAIN CAPABILITIES: what the four are
+        nt_dump home.example
+        { nt_net 107 ETHERNET eth3 "$1" "$2"; nt_net 108 USB usb3 "$1" "$2"; nt_net 109 BLUETOOTH bt-pan "$1" "$2"; nt_net 110 WIFI wlan3 "$1" "$2" Second; } >> "$NT/dump"
+        rm -f "$STATE/nets"; ctl status >/dev/null; st nets | tr ',' '\n' | sed -n 's#^104[1-4]/##p' | tr '\n' ' '
+    }
+    check "Ethernet, USB, Bluetooth, second Wi-Fi: validated: in the tunnel; not validated, or without internet: checking" \
+        "tunnel tunnel tunnel tunnel |checking checking checking checking |checking checking checking checking " \
+        "$(nt_own home.example "$V")|$(nt_own home.example 'INTERNET&NOT_RESTRICTED&TRUSTED')|$(nt_own home.example 'NOT_RESTRICTED&TRUSTED')"
+    check "the same with a domain that reads 'Capabilities: MMS', or has a line feed: never outside" \
+        "checking checking checking checking |checking checking checking checking " "$(nt_own 'Capabilities: MMS' "$V")|$(nt_own "$(printf 'x\ny')" "$V")"
+    for m in 6b 6c 6d 6e; do ip rule del pref 16000 fwmark "0x100$m/0x1ffff"; done
+
+    # mobile data is the default network, the Wi-Fi in the background; no handshake for 5 minutes
+    ip rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1040; ip rule del pref 31000 lookup 1028
+    nt_susp() { rm -f "$STATE/heal" "$STATE/suspended" "$STATE/resumed_at"; : > "$STATE/susp_known"; echo $(( $(date +%s) - 300 )) > "$STATE/fake_hs"; ctl status >/dev/null; echo "$(st default_net) $(st state) $(st reason) $(st recover)"; }
+    S='INTERNET&NOT_RESTRICTED&TRUSTED&NOT_VPN&VALIDATED'     # without NOT_SUSPENDED
+    nt_dump home.example; b=$(nt_susp)
+    MOB=$S; nt_dump home.example
+    check "default network mobile data: carrying data: a restart; suspended: seen, no restart" "1040 handshaking recovering restart 1/2|1040 down suspended " "$b|$(nt_susp)"
+    nt_dump "$(nt_lf "$V")"
+    check "suspended, but a line before the real one says it is not: not taken for suspended" "1040 handshaking recovering restart 1/2" "$(nt_susp)"
+    nt_dump home.example Example "$(nt_lf "$V")"
+    check "suspended, but a line after the real one says it is not: not taken for suspended" "1040 handshaking recovering restart 1/2" "$(nt_susp)"
+    MOB=$V; nt_dump "NetworkAgentInfo{network{101} Capabilities: $S x"
+    check "not suspended, a domain that reads like its line says it is: the tunnel is restarted" "1040 handshaking recovering restart 1/2" "$(nt_susp)"
+    nt_dump "$(nt_lf "$S")"
+    check "not suspended, a line before the real one says it is: the tunnel is restarted" "1040 handshaking recovering restart 1/2" "$(nt_susp)"
+
+    # the fake network as it was
+    ctl down >/dev/null
+    ip rule add pref 31000 fwmark 0x0/0xffff iif lo lookup 1028; ip rule del pref 31000 lookup 1040
+    for m in 65 67 68 69; do ip rule del pref 16000 fwmark "0x100$m/0x1ffff"; done
+    ip link del rmnet6; sed -i '/^104[0-4] /d' "$WGS_RT_TABLES"
+    export WGS_DUMPSYS="$nt_ds0"; rm -rf "$NT"
+fi
+
+if want heal_late_error; then
+    echo "heal_late_error: a tunnel the recovery switched to turns out to be unusable a tick later: the next one, or back, nothing around the tunnel"
+    reset_state
+    # the real path of tunnel_ensure (setconf is called) on a veth, as in tunfile. HL/hs: the last handshake;
+    # HL/names: the host names that are found; while HL/probe is there every change by ip is followed by a look
+    # at where apps go (unbound, or bound to the Wi-Fi); HL/halt: the phone shuts down while setconf runs
+    HL="$RUN/hl"; rm -rf "$HL"; mkdir -p "$HL"; HLLOG="$WGS_DATA/logs/wg-shield.log"
+    cat > "$HL/ip" <<'EOF'
+#!/bin/sh
+D=${0%/*}; all=" $* "
+for x do shift; case "$x" in wireguard) x=veth ;; esac; set -- "$@" "$x"; done
+@IP@ "$@"; rc=$?
+[ -f "$D/probe" ] || exit $rc
+case "$all" in
+    *" add "*|*" del "*|*" set "*|*" replace "*|*" flush "*|*" -batch "*)
+        for a in "route get 192.0.2.99" "route get 192.0.2.99 mark 0x10064"; do
+            @IP@ $a 2>&1 | head -n 1 | grep -q 'dev wlan0' && echo "$a after:$all" >> "$D/leaks"
+        done
+        echo x >> "$D/probed" ;;
+esac
+exit $rc
+EOF
+    # wg: refuses an AllowedIPs entry that is no address, in the words of wireguard-tools config.c / setconf.c
+    cat > "$HL/wg" <<'EOF'
+#!/bin/sh
+D=${0%/*}
+case "$1" in
+    setconf)
+        [ -f "$D/halt" ] && : > "$D/off"
+        grep -q nonsense "$3" && { printf 'Unable to parse IP address: `nonsense\047\nConfiguration parsing error\n' >&2; exit 1; } ;;
+    show) case "$3" in latest-handshakes) printf 'BBBB=\t%s\n' "$(cat "$D/hs")" ;; peers) echo "BBBB=" ;; esac ;;
+esac
+exit 0
+EOF
+    cat > "$HL/bb" <<'EOF'
+#!/bin/sh
+D=${0%/*}
+case "$1" in timeout) shift 2; exec "$@" ;; nslookup) ;; *) exit 127 ;; esac
+grep -qxF "$2" "$D/names" || { echo "$2" >> "$D/unanswered"; exit 1; }
+n=${2#s}; printf 'Server:\t\t%s\nAddress:\t%s:53\n\nName:\t%s\nAddress: 203.0.113.%s\n' "$3" "$3" "$2" "$(( ${n%%.*} + 200 ))"
+EOF
+    printf '#!/bin/sh\ncase "$1" in sys.powerctl) [ -f "%s" ] && echo reboot; exit 0 ;; esac\nexec "%s" "$@"\n' "$HL/off" "$WGS_GETPROP" > "$HL/getprop"
+    sed -i "s#@IP@#$REALIP#g" "$HL/ip"; chmod 755 "$HL/ip" "$HL/wg" "$HL/bb" "$HL/getprop"
+    hl_ip0=$WGS_IP; hl_gp0=$WGS_GETPROP
+    unset WGS_LINKTYPE
+    # no time for a step of the recovery: every tick is the next step
+    export WGS_IP="$HL/ip" WGS_WG="$HL/wg" WGS_BB="$HL/bb" WGS_GETPROP="$HL/getprop" WGS_HEAL_WAIT=0
+    hl_bad() { sed -i 's#^AllowedIPs = .*#AllowedIPs = 0.0.0.0/0, nonsense#' "$1"; }
+    # hl_start KILLSWITCH TUNNEL...: wg-HL-1 (picked) is up, then dead; the others are N (a good file, server given
+    # as address), Nx (a server name, wg refuses the file), N6 (a server with an IPv6 address)
+    hl_start() {
+        reset_state; rm -f "$HL/probe" "$HL/probed" "$HL/leaks" "$HL/unanswered" "$HL/off" "$HL/halt" "$WGS_DL"/wg-HL-*.conf; : > "$HL/names"
+        k=$1; shift
+        for n in 1 "$@"; do
+            case "$n" in
+                *x) n=${n%x}; conf "$WGS_DL/wg-HL-$n.conf" "s$n.example.com:51820"; hl_bad "$WGS_DL/wg-HL-$n.conf" ;;
+                *6) n=${n%6}; conf "$WGS_DL/wg-HL-$n.conf" "[2001:db8::$n]:51820" ;;
+                *) conf "$WGS_DL/wg-HL-$n.conf" "203.0.113.$((n + 200)):51820" ;;
+            esac
+            ctl import "wg-HL-$n.conf" >/dev/null
+        done
+        ctl set autoswitch 1 >/dev/null; ctl set gpay 0 >/dev/null; ctl set checks off >/dev/null; ctl set killswitch "$k" >/dev/null
+        date +%s > "$HL/hs"; ctl up wg-HL-1 >/dev/null; HLUP="$(st state) $(setting ACTIVE)"
+        echo $(( $(date +%s) - 300 )) > "$HL/hs"
+    }
+    hl_to() { i=0; while [ "$i" -lt 6 ] && [ "$(st recover)" != "$1" ]; do ctl status >/dev/null; i=$((i + 1)); done; }   # tick until recover= says so
+    hl_now() { echo "$(st state) ($(st reason)) $(setting ACTIVE) $(route_of)"; }
+    hl_found() { for n in "$@"; do echo "s$n.example.com"; done >> "$HL/names"; }
+    hl_tick() { : > "$HL/probe"; ctl status >/dev/null; rm -f "$HL/probe"; }          # one tick, looked at
+    hl_leaks() { [ -s "$HL/probed" ] && sort -u "$HL/leaks" 2>/dev/null | head -n 2 || echo "nothing looked at"; }
+    hl_sw() { sed -n 's/.*recovery: switching to \([^ ]*\) .*/\1/p' "$HLLOG" | tr '\n' ' '; }
+    hl_why() { grep -- "$1" "$HLLOG" | grep -c -- "$2"; }                             # log lines that name the tunnel and the reason
+
+    # the error shows at once: as it is
+    hl_start 1 2x 3; hl_found 2; hl_to "restart 2/2"; b="$HLUP $(st recover)"; hl_tick
+    check "error at once: the next tunnel in the same tick" "up wg-HL-1 restart 2/2|handshaking (recovering) wg-HL-3 wgs0|wg-HL-2 wg-HL-3 " "$b|$(hl_now)|$(hl_sw)"
+    check "error at once: nothing on the Wi-Fi, the log says which tunnel and why" "|1" "$(hl_leaks)|$(hl_why wg-HL-2 wg_setconf_failed)"
+
+    # the name is found a tick later, then wg refuses the file
+    hl_start 1 2x 3; keys=$(sed 's/=.*//' "$STATE/status"); hl_to "switch wg-HL-2"
+    check "the name is not found at the switch: waiting, blocked" "handshaking (recovering) wg-HL-2 blocked" "$(hl_now)"
+    hl_found 2; hl_tick
+    check "error a tick later: the next tunnel in the same tick" "handshaking (recovering) wg-HL-3 wgs0|wg-HL-2 wg-HL-3 " "$(hl_now)|$(hl_sw)"
+    check "error a tick later: nothing on the Wi-Fi at any step" "" "$(hl_leaks)"
+    check "error a tick later: the log says which tunnel and why" yes "$([ "$(hl_why wg-HL-2 wg_setconf_failed)" -ge 1 ] && echo yes || echo no)"
+    check "error a tick later: the status names the switch, its keys are the same as ever" "switch wg-HL-3 wg-HL-1 same" "$(st recover) $(st recover_from) $([ "$(sed 's/=.*//' "$STATE/status")" = "$keys" ] && echo same || echo changed)"
+    date +%s > "$HL/hs"; ctl status >/dev/null
+    check "the next tunnel answers: up through it, the recovery is over" "up () wg-HL-3 wgs0 " "$(hl_now) $(st recover)"
+
+    # no other tunnel left: back to the picked one
+    hl_start 1 2x; hl_to "switch wg-HL-2"; hl_found 2; hl_tick
+    b="$(st state) $(setting ACTIVE) $(route_of) $(st recover)"; ctl status >/dev/null; ctl status >/dev/null
+    check "error a tick later, no tunnel left: back to the picked one in the same tick, and it stays" "down wg-HL-1 wgs0 failed|down wg-HL-1 wgs0 failed|wg-HL-2 |1" \
+        "$b|$(st state) $(setting ACTIVE) $(route_of) $(st recover)|$(hl_sw)|$(grep -c 'notification: wg-HL-1 does not answer' "$HLLOG")"
+    check "error a tick later, no tunnel left: nothing on the Wi-Fi at any step" "" "$(hl_leaks)"
+    # the picked one cannot be used any more either: that is the error of the tunnel the user picked
+    hl_start 1 2x; hl_to "switch wg-HL-2"; hl_bad "$WGS_DATA/tunnels/wg-HL-1.conf"; hl_found 2
+    ctl status >/dev/null; ctl status >/dev/null; b=$(hl_now); ctl set ks_error 1 >/dev/null
+    check "back on a picked tunnel that has an error itself: error, direct; blocked with the kill switch on error" "error (wg_setconf_failed) wg-HL-1 wlan0|error (wg_setconf_failed) wg-HL-1 blocked" "$b|$(hl_now)"
+
+    # six unusable tunnels, each name found a tick after its switch
+    hl_start 1 2x 3x 4x 5x 6x 7x; hl_to "switch wg-HL-2"; m=0
+    for n in 2 3 4 5 6; do
+        hl_found "$n"; : > "$HL/unanswered"; hl_tick
+        b=$(grep -c . "$HL/unanswered"); [ "$b" -le "$m" ] || m=$b
+    done
+    check "every tunnel unusable a tick later: five switches, each tunnel once, then back to the picked one" "wg-HL-2 wg-HL-3 wg-HL-4 wg-HL-5 wg-HL-6 |down wg-HL-1 failed" "$(hl_sw)|$(st state) $(setting ACTIVE) $(st recover)"
+    check "the same: nothing on the Wi-Fi at any step" "" "$(hl_leaks)"
+    check "the same: no tick with more than one round of unanswered lookups (3)" yes "$([ "$m" -le 3 ] && echo yes || echo "no ($m)")"
+
+    # a server with an IPv6 address: loaded, then the network loses its IPv6
+    echo 0 > "$WGS_PROC6/all/disable_ipv6"; ip -6 route add default dev wlan0 table 1028
+    hl_start 1 26 3; hl_to "switch wg-HL-2"; b=$(hl_now)
+    ip -6 route del default dev wlan0 table 1028; hl_tick
+    check "IPv6 server, the network's IPv6 goes during its step: the next tunnel in the same tick" "handshaking (recovering) wg-HL-2 wgs0|handshaking (recovering) wg-HL-3 wgs0" "$b|$(hl_now)"
+    check "IPv6 server: nothing on the Wi-Fi at any step, the log says which tunnel and why" "|yes" "$(hl_leaks)|$([ "$(hl_why wg-HL-2 endpoint_needs_ipv6)" -ge 1 ] && echo yes || echo no)"
+    echo 1 > "$WGS_PROC6/all/disable_ipv6"
+
+    # kill switch off
+    hl_start 0 2x 3; hl_to "switch wg-HL-2"; b=$(hl_now); hl_found 2; ctl status >/dev/null
+    b="$b|$(hl_now)"; date +%s > "$HL/hs"; ctl status >/dev/null
+    check "kill switch off: goes on in the same way, direct while nothing is up, then through the next tunnel" "handshaking (recovering) wg-HL-2 wlan0|handshaking (recovering) wg-HL-3 wlan0|up () wg-HL-3 wgs0" "$b|$(hl_now)"
+
+    # the tunnel the user picked
+    hl_start 1 3; hl_to "restart 1/2"; b=$(st recover); hl_bad "$WGS_DATA/tunnels/wg-HL-1.conf"
+    ctl status >/dev/null; ctl status >/dev/null; b="$b|$(hl_now)|$(hl_sw)"; ctl set ks_error 1 >/dev/null
+    check "the picked tunnel's own error during its restarts: error, direct, no switch; blocked with the kill switch on error" "restart 1/2|error (wg_setconf_failed) wg-HL-1 wlan0||error (wg_setconf_failed) wg-HL-1 blocked" "$b|$(hl_now)"
+    hl_start 1 2x 3 4x; hl_to "switch wg-HL-2"; hl_found 2 4; b=$(hl_sw)
+    ctl up wg-HL-4 >/dev/null; ctl status >/dev/null; b="$b|$(hl_now)|$(hl_sw)"
+    check "the user picks another tunnel during the recovery, wg refuses it: error, direct, no switch" "wg-HL-2 |error (wg_setconf_failed) wg-HL-4 wlan0|wg-HL-2 " "$b"
+    hl_start 1 2x 3; hl_to "switch wg-HL-2"; hl_found 2; ctl up wg-HL-2 >/dev/null; ctl status >/dev/null
+    check "the user picks the very tunnel the recovery is on: now it is the user's, error, direct, no switch" "error (wg_setconf_failed) wg-HL-2 wlan0|wg-HL-2 " "$(hl_now)|$(hl_sw)"
+
+    # the phone shuts down while wg reads the file
+    hl_start 1 2x 3; hl_to "switch wg-HL-2"; hl_found 2
+    hl_all() { cat "$WGS_DATA/settings.conf" "$STATE/heal" "$STATE/status" "$STATE/last_state" "$STATE/nets"; "$REALIP" rule | grep '^50[12]'; grep -E 'recovery:|state:|notification|routing' "$HLLOG"; sed -n 's/^description=//p' "$MOD/module.prop"; }
+    hl_all > "$HL/before"; : > "$HL/halt"; ctl status >/dev/null; hl_all > "$HL/after"
+    check "shutdown as the error shows: nothing changed, nothing reported" "halted same" "$([ -f "$HL/off" ] && echo halted || echo "not halted") $(cmp -s "$HL/before" "$HL/after" && echo same || diff "$HL/before" "$HL/after" | head -n 3)"
+    rm -f "$HL/off" "$HL/halt"
+
+    ctl down >/dev/null; ctl removeall >/dev/null
+    unset WGS_WG
+    export WGS_LINKTYPE=veth WGS_IP="$hl_ip0" WGS_GETPROP="$hl_gp0" WGS_BB="${WGS_TEST_BB:-$RUN/no-busybox}" WGS_HEAL_WAIT=1
+    rm -rf "$HL" "$WGS_DL"/wg-HL-*.conf
+fi
+
 echo
 echo "passed $PASS, failed $FAILN"
 [ "$FAILN" = 0 ]
